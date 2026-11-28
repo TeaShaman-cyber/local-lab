@@ -1,0 +1,48 @@
+name: Hardware warehouse advisory CRAP
+on:
+  pull_request:
+    paths:
+      - 'tools/thinkpad_fan/**'
+      - '.github/workflows/hardware-crap.yml'
+  workflow_dispatch:
+concurrency:
+  group: hardware-crap-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Install pinned offline measurement dependencies
+        run: |
+          python -m pip install -r tools/thinkpad_fan/crap/requirements.txt
+          git init "$RUNNER_TEMP/crapper"
+          git -C "$RUNNER_TEMP/crapper" fetch --depth=1 https://github.com/unclebob/crapper.git fdd0c01387e4211c74b23c2cdd11c06d90883838
+          git -C "$RUNNER_TEMP/crapper" checkout --detach FETCH_HEAD
+      - name: Measure existing tests
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          export CRAPPER_SOURCE="$RUNNER_TEMP/crapper"
+          bash tools/thinkpad_fan/crap/run.sh "$RUNNER_TEMP/hardware-crap"
+          cat "$RUNNER_TEMP/hardware-crap/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hardware-crap
+          path: |
+            ${{ runner.temp }}/hardware-crap/report.json
+            ${{ runner.temp }}/hardware-crap/summary.txt
+            ${{ runner.temp }}/hardware-crap/python.lcov
+            ${{ runner.temp }}/hardware-crap/python.json
+          if-no-files-found: error
+          retention-days: 14
