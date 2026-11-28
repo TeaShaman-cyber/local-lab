@@ -1,4 +1,4 @@
-"""Advisory CRAP proxy using exact-path LCOV and pinned crapper complexity."""
+"""Advisory Python CRAP proxy using exact-path LCOV and pinned crapper complexity."""
 
 import argparse
 import hashlib
