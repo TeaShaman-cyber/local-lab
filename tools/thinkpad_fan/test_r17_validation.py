@@ -68,3 +68,10 @@ def test_failed_record_can_preserve_missing_evidence():
     obs = Observation("failed", error="Timeout")
     _, restored = decode(encode(obs, 1, 1, 1000000, 1000000, "fixture"))
     assert restored == obs
+
+
+def test_duplicate_field_cannot_turn_valid_record_into_ambiguous_evidence():
+    raw = json.dumps(record()).encode()
+    duplicate = raw[:-1] + b', "status": "complete"}'
+    with pytest.raises(ValueError, match="duplicate JSON field"):
+        decode(duplicate)
