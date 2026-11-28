@@ -8,7 +8,7 @@ def put (s : Slot) (owner : Client) (value : Nat) : Slot :=
   match s with
   | none => some (owner,value)
   | some _ => s
-def consume (s : Slot) : Slot := none
+def consume (_s : Slot) : Slot := none
 def visible (s : Slot) : Option Nat := s.map Prod.snd
 -- Even an ideal single-slot device which rejects a new submit while full
 -- does not enforce which reader may consume the slot.
