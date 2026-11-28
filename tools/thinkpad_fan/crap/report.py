@@ -5,7 +5,7 @@ import hashlib
 import importlib.metadata
 import json
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 def read_lcov(text):
@@ -13,8 +13,9 @@ def read_lcov(text):
     path = None
     for line in text.splitlines():
         if line.startswith("SF:"):
-            path = line[3:]
-            if path in files or path.startswith("/") or ".." in Path(path).parts:
+            path = line[3:].replace("\\", "/")
+            if (not path or path in files or PureWindowsPath(path).drive
+                    or path.startswith("/") or ".." in PurePosixPath(path).parts):
                 raise ValueError("duplicate or nonrelative source path")
             files[path] = {"line": {}, "branch": {}}
         elif line == "end_of_record":
@@ -53,19 +54,25 @@ def score(cc, start, end, coverage):
     return 0, 0, "unknown", None
 
 
+def source_paths(root):
+    paths = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\x00")
+    return sorted(path for path in paths
+                  if PurePosixPath(path).parent == PurePosixPath("tools/thinkpad_fan")
+                  and PurePosixPath(path).suffix == ".py"
+                  and not PurePosixPath(path).name.startswith("test_"))
+
+
 def report(root, lcov):
     from crapper.languages import functions_in_file
 
     coverage = read_lcov(lcov.read_text())
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-    paths = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\x00")
     entries = []
-    sources = []
-    for path in paths:
+    sources = source_paths(root)
+    if set(coverage) != set(sources):
+        raise ValueError("LCOV source scope mismatch")
+    for path in sources:
         p = Path(path)
-        if p.parent != Path("tools/thinkpad_fan") or p.suffix != ".py" or p.name.startswith("test_"):
-            continue
-        sources.append(path)
         for f in functions_in_file("python", (root / p).read_text(), path, str(root)):
             hit, total, kind, risk = score(f.complexity, f.start_line, f.end_line, coverage.get(path))
             entries.append(dict(path=path, name=f.name, start=f.start_line, end=f.end_line,
@@ -84,9 +91,15 @@ def report(root, lcov):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", type=Path, default=Path.cwd())
-    p.add_argument("--lcov", type=Path, required=True)
-    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--lcov", type=Path)
+    p.add_argument("--scope", action="store_true")
+    p.add_argument("--output", type=Path)
     a = p.parse_args()
+    if a.scope:
+        print("\n".join(source_paths(a.root.resolve())))
+        return
+    if a.lcov is None or a.output is None:
+        p.error("--lcov and --output required")
     r = report(a.root.resolve(), a.lcov)
     a.output.write_text(json.dumps(r, indent=2) + "\n")
     entries = r["entries"]

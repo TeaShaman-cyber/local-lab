@@ -24,3 +24,18 @@ def test_missing_is_not_measured_zero():
 def test_invalid_lcov_rejected(raw):
     with pytest.raises(ValueError):
         read_lcov(raw)
+
+
+def test_windows_path_matches_git_path():
+    cov = read_lcov("SF:tools\\thinkpad_fan\\a.py\nDA:1,1\nend_of_record\n")
+    assert list(cov) == ["tools/thinkpad_fan/a.py"]
+
+
+@pytest.mark.parametrize("raw", [
+    "SF:C:\\a.py\nend_of_record\n",
+    "SF:..\\a.py\nend_of_record\n",
+    "SF:a\\b.py\nend_of_record\nSF:a/b.py\nend_of_record\n",
+])
+def test_normalized_path_is_relative_and_unique(raw):
+    with pytest.raises(ValueError):
+        read_lcov(raw)
