@@ -81,6 +81,14 @@ def parse_polls(raw):
 STARTUP = re.compile(rb"\[[^\r\n]+\] Port backend: PawnIO [^\r\n]+\r?\n")
 POLL_LINE = re.compile(rb"\[([^\r\n]+)\] EcPair full (-?\d+(?:,-?\d+){30})\r?\n")
 
+def _poll_run_boundary(previous, row, startup, start):
+    if previous is None or (row[0] > previous[0] and row[6] >= previous[6]):
+        return False
+    if row[0] != 1 or startup is None or startup <= start:
+        raise ValueError("unmarked sequence reset/duplicate")
+    return True
+
+
 def split_poll_runs(raw):
     start=offset=0
     previous=None
@@ -90,24 +98,24 @@ def split_poll_runs(raw):
             break
         if STARTUP.fullmatch(line):
             startup=offset
-        if b"EcPair full " in line:
-            match=POLL_LINE.fullmatch(line)
-            if not match:
-                raise ValueError("malformed full poll")
-            row=tuple(map(int,match[2].split(b",")))
-            if row[0]<=0:
-                raise ValueError("invalid poll sequence")
-            if previous is not None and (row[0]<=previous[0] or row[6]<previous[6]):
-                if row[0]!=1 or startup is None or startup<=start:
-                    raise ValueError("unmarked sequence reset/duplicate")
-                yield raw[start:startup]
-                start=startup
-            previous=row
-            startup=None
         offset+=len(line)
+        if b"EcPair full " not in line:
+            continue
+        match=POLL_LINE.fullmatch(line)
+        if not match:
+            raise ValueError("malformed full poll")
+        row=tuple(map(int,match[2].split(b",")))
+        if row[0]<=0:
+            raise ValueError("invalid poll sequence")
+        if _poll_run_boundary(previous, row, startup, start):
+            yield raw[start:startup]
+            start=startup
+        previous=row
+        startup=None
     # Do not associate a new service startup tail with the old run before
     # its first complete poll arrives.
     yield raw[start:startup] if previous is not None and startup is not None else raw[start:]
+
 
 def poll_wall_times(raw):
     # Log timestamps are second-resolution local wall time. Only use them
