@@ -19,6 +19,22 @@ class Observation:
     error: str | None = None
 
 
+def _read_state(transport):
+    return tuple(transport.read(i) for i in (0x2F, 0xC8, 0xCB, 0x81))
+
+
+def _restore_selection(transport, before):
+    if not transport.synchronized_idle():
+        return False
+    observed = transport.read(0x81)
+    if observed == before[3]:
+        return True
+    if observed != 0x56:
+        return False
+    transport.write_selector(before[3])
+    return transport.read(0x81) == before[3]
+
+
 class Observer:
     def __init__(self):
         self.inhibited = False
@@ -33,25 +49,11 @@ class Observer:
         status = "failed"
         error = None
 
-        def read_state():
-            return tuple(transport.read(i) for i in (0x2F, 0xC8, 0xCB, 0x81))
-
-        def restore():
-            if not transport.synchronized_idle():
-                return False
-            observed = transport.read(0x81)
-            if observed == before[3]:
-                return True
-            if observed != 0x56:
-                return False
-            transport.write_selector(before[3])
-            return transport.read(0x81) == before[3]
-
         try:
             if not transport.synchronized_idle():
                 self.inhibited = True
                 return Observation("transport_uncertain")
-            before = read_state()
+            before = _read_state(transport)
             # Only configurations with historical successful hardware receipts.
             if (before[0], before[1], before[2]) not in ((1, 0, 6), (1, 1, 6), (128, 1, 6)) or before[3] != 96:
                 return Observation("guard_rejected", before)
@@ -66,28 +68,33 @@ class Observer:
         except Exception as exc:
             error = type(exc).__name__
         finally:
-            try:
-                if selected:
-                    transport.begin_restore()
-                    # Exactly one restoration attempt; never drain or retry
-                    # an ambiguous transaction, never overwrite a foreign page.
-                    if not restore():
-                        self.inhibited = True
-                        status = "restore_unverified"
-                    else:
-                        after = read_state()
-                        if after != before:
-                            status = "state_changed"
-                if not transport.synchronized_idle():
+            after, status, error = self._finish_sample(transport, selected, before, status, error)
+        return Observation(status, before, after, a, b, error)
+
+    def _finish_sample(self, transport, selected, before, status, error):
+        after = None
+        try:
+            if selected:
+                transport.begin_restore()
+                # Exactly one restoration attempt; never drain or retry
+                # an ambiguous transaction, never overwrite a foreign page.
+                if not _restore_selection(transport, before):
                     self.inhibited = True
-                    status = "restore_unverified" if selected else "transport_uncertain"
-            except Exception as exc:
+                    status = "restore_unverified"
+                else:
+                    after = _read_state(transport)
+                    if after != before:
+                        status = "state_changed"
+            if not transport.synchronized_idle():
                 self.inhibited = True
                 status = "restore_unverified" if selected else "transport_uncertain"
-                error = type(exc).__name__
-            finally:
-                transport.release()
-        return Observation(status, before, after, a, b, error)
+        except Exception as exc:
+            self.inhibited = True
+            status = "restore_unverified" if selected else "transport_uncertain"
+            error = type(exc).__name__
+        finally:
+            transport.release()
+        return after, status, error
 
 
 def _agreed_rpm(a, b):

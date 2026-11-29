@@ -519,3 +519,89 @@ def test_qualification_all_field_agreement_patterns():
             v is not None for v in expected
         ) else "unavailable"
         assert result["quality"] == quality
+
+
+class RestorationTrace(FakeTransport):
+    def __init__(self):
+        super().__init__()
+        self.restores = 0
+        self.releases = 0
+
+    def begin_restore(self):
+        assert self.locked
+        self.restores += 1
+
+    def release(self):
+        super().release()
+        self.releases += 1
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_observer_faults_preserve_status_and_partial_evidence(ambiguous):
+    baseline = RestorationTrace()
+    assert Observer().sample(baseline).status == "complete"
+    # Existing nominal transport sequence: admission, acquisition, cleanup.
+    assert baseline.steps == 33
+    for step in range(1, baseline.steps + 1):
+        transport = RestorationTrace()
+        transport.fail_at = step
+        transport.ambiguous = ambiguous
+        observer = Observer()
+        result = observer.sample(transport)
+        selected = step >= 5
+        uncertain = ambiguous or step >= 27
+        expected = "failed"
+        if uncertain:
+            expected = "restore_unverified" if selected else "transport_uncertain"
+        assert result.status == expected, step
+        assert result.error == "OSError", step
+        assert observer.inhibited == uncertain, step
+        assert transport.restores == int(selected), step
+        assert transport.releases == 1 and not transport.locked
+        assert result.before == ((1, 1, 6, 96) if selected else None)
+        assert result.after == ((1, 1, 6, 96) if selected and not uncertain else None)
+        assert result.row_a == (transport.rows[0] if step >= 17 else None)
+        assert result.row_b == (transport.rows[1] if step >= 27 else None)
+        if ambiguous:
+            assert transport.steps == step
+        if uncertain:
+            calls = (transport.steps, transport.restores, transport.releases)
+            assert observer.sample(transport).status == "inhibited"
+            assert (transport.steps, transport.restores, transport.releases) == calls
+        else:
+            assert transport.selector == 96
+
+
+def test_observer_restoration_hook_failure_retains_rows_and_releases():
+    transport = RestorationTrace()
+
+    def fail_restore():
+        raise RuntimeError("restore entry failed")
+
+    transport.begin_restore = fail_restore
+    observer = Observer()
+    result = observer.sample(transport)
+    assert result.status == "restore_unverified"
+    assert result.error == "RuntimeError"
+    assert result.after is None and result.row_a == result.row_b == transport.rows[0]
+    assert observer.inhibited and transport.releases == 1
+    assert transport.steps == 26
+
+
+def test_observer_state_change_after_restoration_invalidates_measurement():
+    transport = RestorationTrace()
+    write = transport.write_selector
+
+    def change_state(value):
+        write(value)
+        if value == 96:
+            transport.level = 2
+
+    transport.write_selector = change_state
+    observer = Observer()
+    result = observer.sample(transport)
+    assert result.status == "state_changed"
+    assert result.before == (1, 1, 6, 96)
+    assert result.after == (2, 1, 6, 96)
+    assert qualify(result)["quality"] == "unavailable"
+    assert not observer.inhibited and transport.releases == 1
