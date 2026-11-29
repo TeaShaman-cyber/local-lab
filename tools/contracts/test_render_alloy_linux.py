@@ -1,0 +1,62 @@
+from pathlib import Path
+
+import pytest
+import yaml
+from render_alloy_linux import migrate_file_positions, project_config
+
+TEMPLATE = Path(__file__).resolve().parents[2] / "infra/monitoring/alloy/config.alloy"
+
+
+def test_project_keeps_existing_pipelines_and_labels():
+    source = TEMPLATE.read_text(encoding="utf-8")
+    result = project_config(source)
+    assert 'prometheus.exporter.windows "host"' not in result
+    assert 'host.docker.internal:9182' in result
+    assert 'job = "integrations/windows"' in result
+    assert 'sys.env("WINDOWS_EXPORTER_INSTANCE")' in result
+    assert 'instance = "127.0.0.1:4445"' in result
+    assert 'http://theseus-docker-socket-proxy:2375' in result
+    for name in ("hermes_logs", "container_logs", "tpfan_archive", "tpfan_snapshot"):
+        assert f'loki.process "{name}"' in result
+    assert '[REDACTED]' in result
+    assert 'hermes_llm_calls_total' in result
+    assert 'prometheus.scrape "alloy_self"' in result
+    assert 'ignore_older_than' not in result
+    assert result.count('min_poll_frequency = "30s"') == 2
+    assert 'sys.env("GRAFANA_API_TOKEN")' in result
+    assert 'password = "<PASTE_TOKEN_HERE>"' not in result
+
+
+def test_projection_rejects_changed_route_instead_of_silently_dropping():
+    source = TEMPLATE.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="expected"):
+        project_config(source.replace("127.0.0.1:4445", "127.0.0.1:5555"))
+
+
+def test_positions_keep_offsets_and_labels_while_rewriting_only_path():
+    source = """positions:
+  ? path: E:\\tpfan-qa\\telemetry\\spool\\csv-a.jsonl
+    labels: '{job="tpfan", stream="samples_snapshot"}'
+  : "21"
+  ? path: E:\\tpfan-qa\\telemetry\\spool\\events-b.jsonl
+    labels: '{job="tpfan", stream="events_snapshot"}'
+  : "0"
+"""
+    result = migrate_file_positions(source, "tpfan_snapshot")
+    root = yaml.compose(result)
+    entries = root.value[0][1].value
+    pairs = [({k.value: v.value for k, v in key.value}, val.value) for key, val in entries]
+    assert pairs == [
+        ({"path": "/host/tpfan/spool/csv-a.jsonl", "labels": '{job="tpfan", stream="samples_snapshot"}'}, "21"),
+        ({"path": "/host/tpfan/spool/events-b.jsonl", "labels": '{job="tpfan", stream="events_snapshot"}'}, "0"),
+    ]
+
+
+def test_positions_reject_unknown_path():
+    source = """positions:
+  ? path: C:\\elsewhere\\a.log
+    labels: '{}'
+  : "21"
+"""
+    with pytest.raises(ValueError, match="outside"):
+        migrate_file_positions(source, "hermes_logs")

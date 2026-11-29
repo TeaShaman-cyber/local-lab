@@ -1,0 +1,12 @@
+# windows_exporter v0.31.3, same collector set as the native Alloy component.
+# Candidate; install and test without changing the existing Alloy service.
+collectors:
+  enabled: cpu,logical_disk,memory,net,os,system,process,thermalzone,textfile
+collector:
+  process:
+    include: '^(Hermes|python|pythonw|node|Code|chrome|msedge|opera|Docker Desktop|com.docker.backend|com.docker.build|vmmem|vmmemWSL|powershell|pwsh|alloy|svchost)$'
+    exclude: '^$'
+  textfile:
+    directories: [C:/Apps/theseus-metrics]
+web:
+  listen-address: 127.0.0.1:9182
