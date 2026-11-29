@@ -321,6 +321,18 @@ def json_default(v):
         return {"encoding":"base64","data":base64.b64encode(v).decode("ascii")}
     raise TypeError(type(v).__name__)
 
+def _etl_rows(sha, events):
+    rows=[]
+    lost=buflost=None
+    for i,e in enumerate(events):
+        v=e.to_dict()
+        prop=v["properties"]
+        if v["provider_name"]=="MSNT_SystemTrace" and "EventsLost" in prop:
+            lost,buflost=prop["EventsLost"],prop["BuffersLost"]
+        rows.append((sha,i,utc_ns(v["timestamp"]),v["provider_id"],v["provider_name"],v["event_id"],v["version"],v["task"],v["opcode"],v["level"],json.dumps(v,default=json_default,ensure_ascii=False)))
+    return rows,lost,buflost
+
+
 def import_trace(c,folder):
     from pyetwkit._core import EtlReader
     p=folder/"hardware.etl"
@@ -334,14 +346,7 @@ def import_trace(c,folder):
     events=EtlReader(str(p)).read_all()
     if not events or len(events)>200000:
         raise RuntimeError("trace empty or exceeds event bound; retained")
-    rows=[]
-    lost=buflost=None
-    for i,e in enumerate(events):
-        v=e.to_dict()
-        prop=v["properties"]
-        if v["provider_name"]=="MSNT_SystemTrace" and "EventsLost" in prop:
-            lost,buflost=prop["EventsLost"],prop["BuffersLost"]
-        rows.append((h,i,utc_ns(v["timestamp"]),v["provider_id"],v["provider_name"],v["event_id"],v["version"],v["task"],v["opcode"],v["level"],json.dumps(v,default=json_default,ensure_ascii=False)))
+    rows,lost,buflost=_etl_rows(h,events)
     c.execute("begin")
     try:
         insert(c,"events",["sha","ordinal","timestamp_ns","provider_id","provider_name","event_id","version","task","opcode","level","event"],rows)

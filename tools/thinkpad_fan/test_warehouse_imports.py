@@ -465,3 +465,28 @@ def test_import_polls_rolls_back_all_runs_when_later_run_fails(tmp_path, monkeyp
         assert c.execute("select count(*) from polls").fetchone() == (0,)
 
     assert [(seq, appended) for _, seq, appended in calls] == [(1, False), (1, True)]
+
+
+def test_trace_without_system_loss_record_keeps_loss_unknown(tmp_path, monkeypatch):
+    event = dict(
+        timestamp="1970-01-01T00:00:01.123456789Z",
+        provider_id="test",
+        provider_name="Example-Provider",
+        event_id=7,
+        version=0,
+        task=0,
+        opcode=0,
+        level=0,
+        properties={"value": 1},
+    )
+    trace_fixture(tmp_path, monkeypatch, events=[event])
+
+    with duckdb.connect() as c:
+        h.init(c)
+        h.import_trace(c, tmp_path)
+        assert c.execute(
+            "select events_lost,buffers_lost from capture_batches"
+        ).fetchall() == [(None, None)]
+        assert c.execute(
+            "select provider_name,event_id from events"
+        ).fetchall() == [("Example-Provider", 7)]
