@@ -4,6 +4,11 @@ on:
     paths:
       - 'tools/thinkpad_fan/**'
       - '.github/workflows/hardware-crap.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/thinkpad_fan/**'
+      - '.github/workflows/hardware-crap.yml'
   workflow_dispatch:
 concurrency:
   group: hardware-crap-${{ github.event.pull_request.number || github.ref }}
@@ -36,6 +41,14 @@ jobs:
           export CRAPPER_SOURCE="$RUNNER_TEMP/crapper"
           bash tools/thinkpad_fan/crap/run.sh "$RUNNER_TEMP/hardware-crap"
           cat "$RUNNER_TEMP/hardware-crap/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Export existing coverage for SonarQube
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mapfile -t sources < <(python tools/thinkpad_fan/crap/report.py --scope)
+          test "${#sources[@]}" -gt 0
+          python -m coverage xml --rcfile "$RUNNER_TEMP/hardware-crap/coverage.ini" \
+            -o "$RUNNER_TEMP/hardware-crap/python.xml" "${sources[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: hardware-crap
@@ -44,5 +57,66 @@ jobs:
             ${{ runner.temp }}/hardware-crap/summary.txt
             ${{ runner.temp }}/hardware-crap/python.lcov
             ${{ runner.temp }}/hardware-crap/python.json
+            ${{ runner.temp }}/hardware-crap/python.xml
           if-no-files-found: error
           retention-days: 14
+  sonar-advisory:
+    # Explicit repository opt-in; the organization must permit OIDC first.
+    if: >-
+      vars.SONAR_CI_ENABLED == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+    needs: report
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: hardware-crap
+          path: ${{ runner.temp }}/sonar-evidence
+      - name: Verify exact source and measured coverage scope
+        id: scope
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVIDENCE: ${{ runner.temp }}/sonar-evidence
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(jq -r .source_sha "$EVIDENCE/report.json")" = "$EXPECTED_SHA"
+          test -s "$EVIDENCE/python.xml"
+          # Exclude unmeasured paths from coverage only, not static analysis.
+          git ls-files | LC_ALL=C sort > "$RUNNER_TEMP/all-paths"
+          jq -er '.scope[]' "$EVIDENCE/report.json" | LC_ALL=C sort -u > "$RUNNER_TEMP/measured-paths"
+          test -s "$RUNNER_TEMP/measured-paths"
+          test -z "$(comm -13 "$RUNNER_TEMP/all-paths" "$RUNNER_TEMP/measured-paths")"
+          if grep -Eq '[,[:space:]*?]' "$RUNNER_TEMP/all-paths"; then
+            echo "Coverage exclusions require literal unambiguous paths" >&2
+            exit 1
+          fi
+          exclusions="$(comm -23 "$RUNNER_TEMP/all-paths" "$RUNNER_TEMP/measured-paths" | paste -sd,)"
+          printf 'exclusions=%s\n' "$exclusions" >> "$GITHUB_OUTPUT"
+      - uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad
+        id: auth
+        with:
+          project-key: TeaShaman-cyber_local-lab
+          export-env: false
+      - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16
+        env:
+          SONAR_TOKEN: ${{ steps.auth.outputs.sonar-token }}
+        with:
+          args: >
+            -Dsonar.organization=teashaman-cyber
+            -Dsonar.projectKey=TeaShaman-cyber_local-lab
+            -Dsonar.scm.revision=${{ github.event.pull_request.head.sha || github.sha }}
+            -Dsonar.python.coverage.reportPaths=${{ runner.temp }}/sonar-evidence/python.xml
+            -Dsonar.coverage.exclusions=${{ steps.scope.outputs.exclusions }}
+            -Dsonar.qualitygate.wait=false
