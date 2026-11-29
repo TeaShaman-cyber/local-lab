@@ -44,7 +44,7 @@ Live projection проверяется отдельно:
 
 ## Warehouse freshness
 
-Перед использованием CI history:
+Только при конкретном историческом вопросе, не при каждом PR:
 
 1. `external-data-sources-list` — оба source из `INFRA-023` должны быть включены,
    завершены без `latest_error` и иметь подходящую свежесть.
@@ -52,8 +52,8 @@ Live projection проверяется отдельно:
 3. Точный head и результаты проверки сверять с GitHub Actions.
 4. Mutation verdicts не выводить из обычных workflow tables: полные specs/diffs находятся
    в GitHub mutation artifacts.
-5. В PR писать receipt формата `POSTHOG_CI_HISTORY`, заданного в
-   `.agents/skills/local-core-router/SKILL.md`.
+5. При использовании истории сообщать конкретный вывод, свежесть и источник.
+   Обязательного receipt на каждом PR нет.
 
 `Completed` у source не гарантирует, что самый новый head уже импортирован. Нулевая выборка
 по head означает `STALE` или `NO_SIGNAL`, но не успех и не отказ CI.
