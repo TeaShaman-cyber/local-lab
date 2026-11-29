@@ -90,6 +90,20 @@ class Observer:
         return Observation(status, before, after, a, b, error)
 
 
+def _agreed_rpm(a, b):
+    return a if a == b and a <= 8191 else None
+
+
+def _qualify_pwm(result, a, b):
+    # Bounds are a joint invariant. Zero output may legitimately be below
+    # the learned floor (historical resume observation); retain it.
+    if a[3:] != b[3:] or not 0 <= a[4] <= a[3] <= 500 or a[3] == 0:
+        return
+    result["upper_pwm"], result["floor_pwm"] = a[3:]
+    if a[2] == b[2] and a[2] <= a[3]:
+        result["output_pwm"] = a[2]
+
+
 def qualify(obs):
     """Field agreement is not atomicity or independent physical truth."""
     names = ("target_rpm", "processed_rpm", "output_pwm", "upper_pwm", "floor_pwm")
@@ -100,15 +114,9 @@ def qualify(obs):
     if len(obs.row_a) != 10 or len(obs.row_b) != 10:
         return result
     a, b = (struct.unpack("<5H", raw) for raw in (obs.row_a, obs.row_b))
-    for i in (0, 1):
-        if a[i] == b[i] and a[i] <= 8191:
-            result[names[i]] = a[i]
-    # Bounds are a joint invariant. Zero output may legitimately be below
-    # the learned floor (historical resume observation); retain it.
-    if a[3:] == b[3:] and 0 <= a[4] <= a[3] <= 500 and a[3] > 0:
-        result["upper_pwm"], result["floor_pwm"] = a[3:]
-        if a[2] == b[2] and a[2] <= a[3]:
-            result["output_pwm"] = a[2]
+    result["target_rpm"] = _agreed_rpm(a[0], b[0])
+    result["processed_rpm"] = _agreed_rpm(a[1], b[1])
+    _qualify_pwm(result, a, b)
     n = sum(result[k] is not None for k in names)
     result["quality"] = "repeatable" if n == 5 else "partial_agreement" if n else "unavailable"
     return result
