@@ -149,3 +149,124 @@ def test_r17_malformed_status_is_a_validation_error(status):
     record["status"] = status
     with pytest.raises(ValueError, match="invalid status"):
         decode(json.dumps(record).encode())
+
+
+@pytest.fixture
+def warehouse_main(tmp_path, monkeypatch):
+    monkeypatch.setattr(h, "ROOT", tmp_path)
+    source = tmp_path / "TPFanControl.log"
+    values = dict.fromkeys(h.FIELDS, 0)
+    values.update(seq=1, now=1000)
+    source.write_bytes(
+        b"[28.11.2026 15:09:47] EcPair full "
+        + ",".join(str(values[k]) for k in h.FIELDS).encode() + b"\n"
+    )
+    monkeypatch.setattr(h, "SOURCE", source)
+    monkeypatch.setattr(h.shutil, "disk_usage", lambda _: SimpleNamespace(free=20*h.GIB))
+    monkeypatch.setattr(h, "CHANNELS", {"System": ()})
+    monkeypatch.setattr(h, "checked", lambda *args: event_xml("System"))
+    monkeypatch.setattr(sys, "argv", ["warehouse", "--import-only"])
+    monkeypatch.setattr(h, "capture", lambda *args: pytest.fail("unexpected capture"))
+    segment = tmp_path / "etl" / "segment-1"
+    segment.mkdir(parents=True)
+    calls = trace_fixture(segment, monkeypatch)
+    (segment / "cpu-limits.json").write_text("invalid JSON")
+    unfinished = tmp_path / "etl" / "segment-2"
+    unfinished.mkdir()
+    (unfinished / "hardware.etl").write_bytes(b"unfinished")
+    return calls
+
+
+@pytest.mark.parametrize("optional", ["disabled", "enabled", "failed"])
+def test_main_import_replay_preserves_base_telemetry(
+    tmp_path, monkeypatch, warehouse_main, capsys, optional
+):
+    import acoustic_ingest
+
+    if optional != "disabled":
+        (tmp_path / "acoustic-import.enabled").touch()
+    if optional == "failed":
+        def reject(*args):
+            raise RuntimeError("optional source unavailable")
+        monkeypatch.setattr(acoustic_ingest, "import_optional", reject)
+
+    h.main()
+    h.main()
+    output = capsys.readouterr().out
+    assert ("ACOUSTIC_DEGRADED" in output) == (optional == "failed")
+    assert "CPU_LIMIT_IMPORT_REJECTED" in output
+    assert "WAREHOUSE (1, 1, 1)" in output
+    assert len(warehouse_main) == 1
+    with duckdb.connect(str(tmp_path / "hardware.duckdb"), read_only=True) as c:
+        assert c.execute("select seq,now from polls").fetchall() == [(1, 1000)]
+        assert c.execute("select events_lost,buffers_lost from capture_batches").fetchall() == [(3, 2)]
+        assert c.execute("select record_id,event_id from windows_events").fetchall() == [(1, 6000)]
+        assert c.execute("select count(*) from windows_batches").fetchone() == (2,)
+        assert c.execute("select count(*) from cpu_limit_batches").fetchone() == (0,)
+    assert (tmp_path / "etl" / "segment-2" / "hardware.etl").read_bytes() == b"unfinished"
+
+
+def test_main_capture_mode_passes_duration_and_imports(tmp_path, monkeypatch, warehouse_main):
+    monkeypatch.setattr(sys, "argv", ["warehouse", "--seconds", "1"])
+    calls = []
+
+    def capture(root, seconds):
+        calls.append((root, seconds))
+        return root / "etl" / "segment-1"
+
+    monkeypatch.setattr(h, "capture", capture)
+    h.main()
+    assert calls == [(tmp_path, 1)]
+    assert len(warehouse_main) == 1
+    with duckdb.connect(str(tmp_path / "hardware.duckdb"), read_only=True) as c:
+        assert c.execute("select count(*) from events").fetchone() == (1,)
+
+
+def test_main_required_poll_failure_preserves_committed_sources(tmp_path, warehouse_main):
+    h.SOURCE.write_bytes(b"[date] EcPair full broken\n")
+    with pytest.raises(ValueError, match="malformed full poll"):
+        h.main()
+    with duckdb.connect(str(tmp_path / "hardware.duckdb"), read_only=True) as c:
+        assert c.execute("select count(*) from events").fetchone() == (1,)
+        assert c.execute("select count(*) from windows_events").fetchone() == (1,)
+        assert c.execute("select count(*) from polls").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("reason", ["budget", "reserve"])
+def test_main_storage_refusal_keeps_inputs(tmp_path, monkeypatch, warehouse_main, reason):
+    if reason == "budget":
+        monkeypatch.setattr(h, "BUDGET", h.HEADROOM)
+    else:
+        monkeypatch.setattr(h.shutil, "disk_usage", lambda _: SimpleNamespace(free=h.RESERVE))
+    before = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    with pytest.raises(RuntimeError, match="collection paused, no deletion"):
+        h.main()
+    assert {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+    assert not warehouse_main
+    assert not (tmp_path / "hardware.duckdb").exists()
+
+
+@pytest.mark.parametrize("seconds", ["0", "241"])
+def test_main_invalid_duration_never_opens_warehouse(tmp_path, monkeypatch, warehouse_main, seconds):
+    monkeypatch.setattr(sys, "argv", ["warehouse", "--seconds", seconds])
+    with pytest.raises(SystemExit) as exc:
+        h.main()
+    assert exc.value.code == 2
+    assert not warehouse_main
+    assert not (tmp_path / "hardware.duckdb").exists()
+
+
+def test_main_mid_import_reserve_refusal_preserves_committed_trace(
+    tmp_path, monkeypatch, warehouse_main
+):
+    # Room at entry and before both segment visits; then refuse EventLog.
+    free = iter([20*h.GIB, 20*h.GIB, 20*h.GIB, h.RESERVE])
+    monkeypatch.setattr(h.shutil, "disk_usage", lambda _: SimpleNamespace(free=next(free)))
+    with pytest.raises(RuntimeError, match="collection paused, no deletion"):
+        h.main()
+    assert len(warehouse_main) == 1
+    with duckdb.connect(str(tmp_path / "hardware.duckdb"), read_only=True) as c:
+        assert c.execute("select count(*) from events").fetchone() == (1,)
+        assert c.execute("select count(*) from windows_events").fetchone() == (0,)
+        assert c.execute("select count(*) from polls").fetchone() == (0,)
+    assert h.SOURCE.is_file()
