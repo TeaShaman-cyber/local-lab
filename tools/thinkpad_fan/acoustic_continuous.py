@@ -10,6 +10,62 @@ from acoustic_stream import Blocks, check_anchor
 
 SECONDS = 20
 CAP = 128 * 1024**2
+JOURNAL_CAP = 2 * 1024**2
+
+# Record only known diagnostic categories; arbitrary exception text may include
+# local paths or endpoint names. No PCM, endpoint identity or transcript.
+REASONS = {
+    "microphone already in use": "microphone_busy",
+    "another capture session started; discarded": "microphone_contention",
+    "capture contention; discarded": "microphone_contention",
+    "capture endpoint changed": "endpoint_changed",
+    "capture endpoint inactive": "endpoint_inactive",
+    "invalid stream packet": "invalid_packet",
+    "discontinuous stream packet": "packet_discontinuity",
+    "discontinuous block clock": "packet_clock_discontinuity",
+    "clock discontinuity": "clock_discontinuity",
+    "clock anchor too wide": "clock_anchor_uncertain",
+    "block outside capture clock": "block_clock_bounds",
+    "overlapping block clock": "block_overlap",
+    "analysis backlog; stream interrupted": "analysis_backlog",
+    "unsupported format": "unsupported_format",
+    "unexpected capture buffer size": "buffer_size",
+}
+
+
+def record_interruption(base, last, exc):
+    reason = REASONS.get(str(exc))
+    if isinstance(exc, ValueError):
+        # admit_capture_packet adds diagnostic fields after this delimiter.
+        prefix, marker, _ = str(exc).partition("; flags=")
+        if marker:
+            reason = {
+                "invalid audio frame count": "invalid_frame_count",
+                "invalid audio packet after startup": "invalid_packet",
+            }.get(prefix, reason)
+    if isinstance(exc, StoragePaused):
+        reason = "storage_paused"
+    if reason is None:
+        reason = "os_error" if isinstance(exc, OSError) else "other_error"
+    row = {"schema": 1, "utc_ns": time.time_ns(), "last_end_ns": last, "reason": reason}
+    # A WASAPI HRESULT is useful and does not contain device/user identifiers.
+    msg = str(exc)
+    if isinstance(exc, OSError) and len(msg) == 10 and msg.startswith("0x"):
+        try:
+            row["hresult"] = int(msg, 16)
+        except ValueError:
+            pass
+    raw = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+    path = base / "interruptions.jsonl"
+    try:
+        size = path.stat().st_size if path.exists() else 0
+        if size + len(raw) > JOURNAL_CAP:
+            return False
+        with path.open("ab") as f:
+            f.write(raw)
+        return True
+    except OSError:
+        return False
 
 
 def previous_end(folder):
@@ -65,6 +121,8 @@ def run(root, expires):
     last = previous_end(base)
     while time.time() < expires:
         future = None
+        recorded_failure = None
+        receipt_written = False
         try:
             storage_gate(root, base)
             with ThreadPoolExecutor(max_workers=1) as executor:
@@ -72,8 +130,8 @@ def run(root, expires):
                 def collect_finished():
                     nonlocal future, last
                     if future is not None and future.done():
-                        last = future.result()
-                        future = None
+                        completed, future = future, None
+                        last = completed.result()
 
                 def stop():
                     collect_finished()
@@ -108,16 +166,23 @@ def run(root, expires):
                     capture(
                         max(1, expires - time.time()), raw=True, expected_endpoint=endpoint, stream=factory, stop=stop
                     )
+                except (RuntimeError, ValueError, OSError) as exc:
+                    # Record the observation before waiting on the independent writer.
+                    recorded_failure = exc
+                    receipt_written = record_interruption(base, last, exc)
+                    raise
                 finally:
                     # A completed, independently validated block is not lost on a later gap.
                     if future is not None:
-                        last = future.result()
-                        future = None
+                        completed, future = future, None
+                        last = completed.result()
         except StoragePaused as exc:
+            recorded = receipt_written if exc is recorded_failure else record_interruption(base, last, exc)
             atomic_json(
                 base / "status.json",
                 {
                     "status": "storage_paused",
+                    "receipt_written": recorded,
                     "utc_ns": time.time_ns(),
                     "last_end_ns": last,
                     "reason": str(exc)[:200],
@@ -125,9 +190,16 @@ def run(root, expires):
             )
             return
         except (RuntimeError, ValueError, OSError) as exc:
+            recorded = receipt_written if exc is recorded_failure else record_interruption(base, last, exc)
             atomic_json(
                 base / "status.json",
-                {"status": "interrupted", "utc_ns": time.time_ns(), "last_end_ns": last, "reason": str(exc)[:200]},
+                {
+                    "status": "interrupted",
+                    "utc_ns": time.time_ns(),
+                    "last_end_ns": last,
+                    "reason": str(exc)[:200],
+                    "receipt_written": recorded,
+                },
             )
             time.sleep(2)
     atomic_json(base / "status.json", {"status": "expired", "utc_ns": time.time_ns(), "last_end_ns": last})

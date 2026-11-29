@@ -64,3 +64,18 @@ idempotent. Equal feature values at distinct times are not duplicates.
 Do not remove source summaries solely because imported: clock metadata is
 not fully represented in the DB. Stop and disable the microphone task to
 end the trial, independently of the import marker.
+
+### Interruption receipts
+
+The continuous collector appends a bounded local `interruptions.jsonl`
+record after an observed stream failure or storage pause. UTC observation
+time, last committed sample end, categorical reason and (when available)
+numeric HRESULT are recorded. This is not the physical onset of a gap;
+an incomplete block may already have been discarded. Status remains a
+latest-state snapshot. No raw exception text is retained in the journal.
+The journal is capped at 2 MiB; receipt failure is indicated in the
+interruption status and does not stop the existing diagnostic trial.
+A missing receipt is not proof of uninterrupted recording (process kill,
+sleep, journal cap or disk failure may prevent writing). Do not erase
+or replace historical gaps based on these records. The optional warehouse
+import is unchanged; this journal is a local sidecar.
