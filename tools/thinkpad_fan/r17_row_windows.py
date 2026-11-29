@@ -9,6 +9,7 @@ import datetime as dt
 import hashlib
 import os
 import struct
+import sys
 import tempfile
 import time
 from ctypes import wintypes as w
@@ -24,12 +25,32 @@ SOURCE_ID = "R17ET45W-row56-PawnIO-strict-v1"
 UI_STATUS = Path("D:/theseus-hardware/r17-floor-ui.txt")
 
 
+def read_recent_log(path, limit=256 * 1024):
+    if type(limit) is not int or limit < 4096:
+        raise ValueError("invalid log-tail limit")
+    from snapshot import shared_open
+
+    with shared_open(Path(path)) as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        start = max(0, size - limit)
+        f.seek(start)
+        raw = f.read(limit)
+    if start:
+        boundary = raw.find(b"\n")
+        if boundary < 0:
+            return b""
+        raw = raw[boundary + 1:]
+    return raw
+
+
 def preflight():
     import winreg
 
     from hardware_warehouse import ROOT, SOURCE, check_room
-    from snapshot import shared_open
 
+    if (ROOT / "r17-row-attempt.lock").exists():
+        raise RuntimeError("diagnostic inhibit marker exists; inspect state, no retry")
     check_room(ROOT)
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as k:
         model = winreg.QueryValueEx(k, "SystemProductName")[0]
@@ -39,10 +60,9 @@ def preflight():
     module = MODULE.read_bytes()
     if hashlib.sha256(module).hexdigest() != MODULE_SHA:
         raise RuntimeError("unexpected PawnIO module")
-    with shared_open(SOURCE) as f:
-        raw = f.read(128 * 1024**2 + 1)
-    if len(raw) > 128 * 1024**2:
-        raise RuntimeError("source too large")
+    raw = read_recent_log(SOURCE)
+    if not raw:
+        raise RuntimeError("no complete recent log tail")
     tick = c.windll.kernel32.GetTickCount64
     tick.restype = c.c_ulonglong
     live_level_one(raw, tick())
@@ -259,7 +279,8 @@ def sample_once(wait_ms=0):
     end_tick = port.now()
     end_ns = time.time_ns()
     record = publish_record(root / "r17-row-spool", obs, begin_tick, end_tick, begin_ns, end_ns, SOURCE_ID)
-    print("R17", obs.status, record.name, "duration_ms", end_tick - begin_tick, flush=True)
+    if sys.stdout is not None:
+        print("R17", obs.status, record.name, "duration_ms", end_tick - begin_tick, flush=True)
     if observer.inhibited or obs.status in ("restore_unverified", "transport_uncertain"):
         raise RuntimeError("diagnostic inhibited; inspect state, no retry")
     marker.unlink()
