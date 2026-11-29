@@ -145,11 +145,26 @@ def test_impulse_summary_excludes_startup_and_end():
 
 def test_high_duty_task_is_separately_stoppable_and_expires():
     xml = ET.fromstring(task_xml("S-1-5-21-1", "2026-11-28T12:00:00", 1800000000, high_duty=True))
+
     def q(tag):
         return xml.findtext(".//{" + NS + "}" + tag)
+
     assert q("Interval") == "PT1M"
     assert q("ExecutionTimeLimit") == "PT0S"
     assert q("MultipleInstancesPolicy") == "IgnoreNew"
     assert q("LogonType") == "InteractiveToken"
     assert "acoustic_high_duty.py" in q("Arguments")
+    assert "--expires 1800000000" in q("Arguments")
+
+
+def test_continuous_task_retains_expiry_and_interactive_token():
+    xml = ET.fromstring(task_xml("S-1-5-21-1", "2026-11-28T12:00:00", 1800000000, continuous=True))
+
+    def q(tag):
+        return xml.findtext(".//{" + NS + "}" + tag)
+
+    assert q("Interval") == "PT1M"
+    assert q("MultipleInstancesPolicy") == "IgnoreNew"
+    assert q("LogonType") == "InteractiveToken"
+    assert "acoustic_continuous.py" in q("Arguments")
     assert "--expires 1800000000" in q("Arguments")
