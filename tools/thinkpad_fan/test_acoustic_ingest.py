@@ -148,3 +148,26 @@ def test_parse_rejects_schema_boundaries(tmp_path, case):
     p.write_text(json.dumps(v))
     with pytest.raises(ValueError):
         a.parse(p, version)
+
+
+@pytest.mark.parametrize("schema", [1, 2])
+def test_seconds_ordering_and_normalization(tmp_path, schema):
+    p = fixture(tmp_path, schema)
+    v = json.loads(p.read_text())
+    if schema == 1:
+        v["band_seconds"] = [v["band_seconds"][0], v["band_seconds"][-1]]
+        p.write_text(json.dumps(v))
+        _, rows = a.parse(p, schema)
+        assert [r[2] for r in rows] == [2, 13]
+        assert rows[0][4:] == ([-40.0, -50.0, -60.0, -70.0], [])
+        v["band_seconds"].reverse()
+    else:
+        _, rows = a.parse(p, schema)
+        assert rows[0][4:] == (
+            [-40.0, -50.0, -60.0, -70.0, -80.0],
+            [[5000.0, -70.0, 12.0], [9574.0, -80.0, 20.0], [14000.0, -90.0, 8.0]],
+        )
+        v["seconds"][0], v["seconds"][1] = v["seconds"][1], v["seconds"][0]
+    p.write_text(json.dumps(v))
+    with pytest.raises(ValueError, match="seconds not ordered/contiguous"):
+        a.parse(p, schema)

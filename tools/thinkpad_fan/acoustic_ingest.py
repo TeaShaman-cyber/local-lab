@@ -24,7 +24,6 @@ def number(v, lo, hi):
     return float(v)
 
 
-
 def parse_peaks(v, version):
     if version != 1:
         return []
@@ -41,6 +40,26 @@ def parse_peaks(v, version):
     return peaks
 
 
+def second_fields(s, version, count, rate):
+    if version == 1:
+        sec, levels, tones = s["second"], s["median_dbfs"], []
+    else:
+        sec, levels, tones = s
+    limit = (count - 1) // rate if version == 1 else count // rate - 1
+    return integer(sec, 0, limit), levels, tones
+
+
+def normalize_second(levels, tones, edges, version):
+    if len(levels) != len(edges) - 1 or len(tones) != (0 if version == 1 else 3):
+        raise ValueError("invalid band/peak count")
+    levels = [number(x, -400, 100) for x in levels]
+    tones = [
+        [number(f, lo, hi), number(db, -400, 100), number(pr, -400, 400)]
+        for (f, db, pr), (lo, hi) in zip(tones, [(4000, 8000), (8000, 12000), (12000, 16000)], strict=version == 2)
+    ]
+    return levels, tones
+
+
 def parse_seconds(v, version, t, rate, count, edges):
     rows = []
     prev = -1
@@ -48,21 +67,11 @@ def parse_seconds(v, version, t, rate, count, edges):
     if not isinstance(seconds, list) or len(seconds) > 30:
         raise ValueError("invalid seconds")
     for s in seconds:
-        if version == 1:
-            sec, levels, tones = s["second"], s["median_dbfs"], []
-        else:
-            sec, levels, tones = s
-        sec = integer(sec, 0, (count - 1) // rate if version == 1 else count // rate - 1)
+        sec, levels, tones = second_fields(s, version, count, rate)
         if sec <= prev or (version == 2 and sec != prev + 1):
             raise ValueError("seconds not ordered/contiguous")
         prev = sec
-        if len(levels) != len(edges) - 1 or len(tones) != (0 if version == 1 else 3):
-            raise ValueError("invalid band/peak count")
-        levels = [number(x, -400, 100) for x in levels]
-        tones = [
-            [number(f, lo, hi), number(db, -400, 100), number(pr, -400, 400)]
-            for (f, db, pr), (lo, hi) in zip(tones, [(4000, 8000), (8000, 12000), (12000, 16000)], strict=version == 2)
-        ]
+        levels, tones = normalize_second(levels, tones, edges, version)
         rows.append((version, t, sec, t + sec * NS, levels, tones))
     if not rows or (version == 2 and len(rows) != count // rate):
         raise ValueError("incomplete seconds")
