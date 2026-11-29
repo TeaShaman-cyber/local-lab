@@ -284,7 +284,7 @@ def capture(root, seconds):
     if command(["logman","query",SESSION,"-ets"]).returncode==0:
         raise RuntimeError("owned session already running; inspect before recovery")
     folder=root/"etl"/("segment-"+str(time.time_ns()))
-    folder.mkdir()
+    folder.mkdir(parents=True)
     path=folder/"hardware.etl"
     profile=Path(__file__).with_name("hardware_providers.txt")
     shutil.copyfile(profile,folder/"providers.txt")
