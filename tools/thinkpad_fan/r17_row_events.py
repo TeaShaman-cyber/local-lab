@@ -197,14 +197,12 @@ TPFAN_ROW=re.compile(rb"\[([^\r\n]+)\] EcPair r17 v1 (\d+),(\d+),(\d+),(\d+),([0
 TPFAN_STATUS=("complete","guard_rejected","failed","restore_unverified","transport_uncertain","state_changed")
 
 
-def import_tpfan_rows(c, raw, source):
+def _integrated_lines(raw):
     from hardware_warehouse import STARTUP
-    if b" EcPair r17 v1 " not in raw:
-        return 0
+
     offset=origin=0
     generation=b"legacy-prefix"
     seen=set()
-    count=0
     lines=raw.splitlines(keepends=True)
     for i,line in enumerate(lines):
         if not line.endswith(b"\n"):
@@ -218,33 +216,53 @@ def import_tpfan_rows(c, raw, source):
             seen.add(generation)
             origin=offset
         if b" EcPair r17 v1 " in line:
-            m=TPFAN_ROW.fullmatch(line)
-            if not m:
-                raise ValueError("malformed integrated R17 observation")
-            g=m.groups()
-            begin,end,begin_ns,end_ns,status=map(int,g[1:6])
-            before,after,a,b=(None if x==b"-" else bytes.fromhex(x.decode()) for x in g[6:10])
-            inhibited=g[10]==b"1"
-            name=TPFAN_STATUS[status]
-            if inhibited and name=="complete":
-                name="inhibited"
-            obs=Observation(name,tuple(before) if before is not None else None,
-                            tuple(after) if after is not None else None,a,b,
-                            "inhibited" if inhibited else None)
-            record=encode(obs,begin,end,begin_ns,end_ns,"TPFan-R17-row56-v1")
-            sha=hashlib.sha256(b"tpfan-r17-v1|"+str(source).encode()+b"|"+generation+b"|"+str(offset-origin).encode()).hexdigest()
-            line_sha=hashlib.sha256(line).hexdigest()
-            prior=c.execute("select line_sha from r17_log_positions where sha=?",[sha]).fetchone()
-            if prior and prior[0]!=line_sha:
-                raise ValueError("conflicting integrated R17 evidence")
-            try:
-                stamp=dt.datetime.strptime(g[0].decode("ascii"),"%d.%m.%Y %H:%M:%S")
-                t0,t1=stamp.timestamp(),stamp.replace(fold=1).timestamp()
-                wall_ok=t0==t1 and abs(end_ns-int(t0)*10**9)<=2*10**9
-            except (ValueError,OverflowError,OSError):
-                wall_ok=False
-            insert_record(c,record,sha,wall_ok=wall_ok)
-            c.execute("insert into r17_log_positions values (?,?) on conflict do nothing",[sha,line_sha])
-            count+=1
+            yield line,generation,offset-origin
         offset+=len(line)
+
+
+def _integrated_record(line):
+    m=TPFAN_ROW.fullmatch(line)
+    if not m:
+        raise ValueError("malformed integrated R17 observation")
+    g=m.groups()
+    begin,end,begin_ns,end_ns,status=map(int,g[1:6])
+    before,after,a,b=(None if x==b"-" else bytes.fromhex(x.decode()) for x in g[6:10])
+    inhibited=g[10]==b"1"
+    name=TPFAN_STATUS[status]
+    if inhibited and name=="complete":
+        name="inhibited"
+    obs=Observation(name,tuple(before) if before is not None else None,
+                    tuple(after) if after is not None else None,a,b,
+                    "inhibited" if inhibited else None)
+    record=encode(obs,begin,end,begin_ns,end_ns,"TPFan-R17-row56-v1")
+    return record,g[0],end_ns
+
+
+def _integrated_wall_ok(stamp_bytes,end_ns):
+    try:
+        stamp=dt.datetime.strptime(stamp_bytes.decode("ascii"),"%d.%m.%Y %H:%M:%S")
+        t0,t1=stamp.timestamp(),stamp.replace(fold=1).timestamp()
+        return t0==t1 and abs(end_ns-int(t0)*10**9)<=2*10**9
+    except (ValueError,OverflowError,OSError):
+        return False
+
+
+def _insert_integrated(c,line,source,generation,position):
+    record,stamp,end_ns=_integrated_record(line)
+    sha=hashlib.sha256(b"tpfan-r17-v1|"+str(source).encode()+b"|"+generation+b"|"+str(position).encode()).hexdigest()
+    line_sha=hashlib.sha256(line).hexdigest()
+    prior=c.execute("select line_sha from r17_log_positions where sha=?",[sha]).fetchone()
+    if prior and prior[0]!=line_sha:
+        raise ValueError("conflicting integrated R17 evidence")
+    insert_record(c,record,sha,wall_ok=_integrated_wall_ok(stamp,end_ns))
+    c.execute("insert into r17_log_positions values (?,?) on conflict do nothing",[sha,line_sha])
+
+
+def import_tpfan_rows(c, raw, source):
+    if b" EcPair r17 v1 " not in raw:
+        return 0
+    count=0
+    for line,generation,position in _integrated_lines(raw):
+        _insert_integrated(c,line,source,generation,position)
+        count+=1
     return count

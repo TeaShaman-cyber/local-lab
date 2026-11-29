@@ -382,3 +382,70 @@ def test_sample_once_with_pythonw_stdout_none_still_releases_marker(tmp_path, mo
     monkeypatch.setattr(sys, "stdout", None)
     windows.sample_once(0)
     assert not (tmp_path / "r17-row-attempt.lock").exists()
+
+
+def test_integrated_identity_is_relative_to_startup():
+    import hashlib
+
+    import duckdb
+    from hardware_warehouse import init
+    from r17_row_events import import_tpfan_rows
+
+    start = b"[28.11.2026 17:35:56] Port backend: PawnIO test\n"
+    row = integrated_line()
+    sha = hashlib.sha256(b"tpfan-r17-v1|run-a|" + start + b"|" + str(len(start)).encode()).hexdigest()
+    with duckdb.connect() as c:
+        init(c)
+        assert import_tpfan_rows(c, start + row, "run-a") == 1
+        assert import_tpfan_rows(c, b"older prefix\n" + start + row, "run-a") == 1
+        assert c.execute("select sha,line_sha from r17_log_positions").fetchall() == [
+            (sha, hashlib.sha256(row).hexdigest())
+        ]
+        assert c.execute("select sha,floor_pwm from r17_rows").fetchall() == [(sha, 25)]
+        assert import_tpfan_rows(c, start + row, "run-b") == 1
+        assert c.execute("select count(*) from r17_rows").fetchone() == (2,)
+
+
+def test_integrated_inhibited_success_retains_raw_but_not_floor():
+    import duckdb
+    from hardware_warehouse import init
+    from r17_row_events import import_tpfan_rows
+
+    with duckdb.connect() as c:
+        init(c)
+        assert import_tpfan_rows(c, integrated_line(inhibited=1), "run-a") == 1
+        assert c.execute("select status,error,quality,floor_pwm,row_a from r17_rows").fetchone() == (
+            "inhibited", "inhibited", "unavailable", None, "f609ca099300f4011900"
+        )
+
+
+@pytest.mark.parametrize("kind,message", [
+    ("duplicate_start", "ambiguous repeated R17 startup identity"),
+    ("malformed", "malformed integrated R17 observation"),
+])
+def test_integrated_import_rolls_back_after_late_rejection(tmp_path, kind, message):
+    import duckdb
+    from hardware_warehouse import import_polls, init
+
+    start = b"[28.11.2026 17:35:56] Port backend: PawnIO test\n"
+    bad = start if kind == "duplicate_start" else b"[28.11.2026 17:35:57] EcPair r17 v1 broken\n"
+    path = tmp_path / "log"
+    path.write_bytes(start + integrated_line() + bad)
+    with duckdb.connect() as c:
+        init(c)
+        with pytest.raises(ValueError, match=message):
+            import_polls(c, path)
+        for table in ("r17_rows", "r17_log_positions"):
+            assert c.execute("select count(*) from " + table).fetchone() == (0,)
+
+
+def test_integrated_invalid_wall_stamp_retains_stale_record():
+    import duckdb
+    from hardware_warehouse import init
+    from r17_row_events import import_tpfan_rows
+
+    raw = integrated_line().replace(b"28.11.2026", b"99.11.2026")
+    with duckdb.connect() as c:
+        init(c)
+        assert import_tpfan_rows(c, raw, "run-a") == 1
+        assert c.execute("select quality,floor_pwm from r17_rows").fetchone() == ("stale", None)
