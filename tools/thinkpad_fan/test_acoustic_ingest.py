@@ -58,3 +58,18 @@ def test_reject_bad_payload(tmp_path,bad):
     else:obj["first_utc_ns"]+=1
     p.write_text(json.dumps(obj))
     with pytest.raises(ValueError):a.parse(p,2)
+
+def test_import_transaction_rollback_preserves_core(tmp_path):
+    (tmp_path/"acoustic-import.enabled").touch()
+    fixture(tmp_path/"acoustic-high-duty")
+    with duckdb.connect() as c:
+        c.execute("create table core(v int)")
+        c.execute("insert into core values (42)")
+        a.init(c)
+        c.execute("drop table acoustic_seconds")
+        c.execute("create table acoustic_seconds(v int)")
+        with pytest.raises(duckdb.Error):
+            a.import_optional(c,tmp_path)
+        assert c.execute("select count(*) from acoustic_captures").fetchone()==(0,)
+        assert c.execute("select v from core").fetchone()==(42,)
+        c.execute("insert into core values (43)")

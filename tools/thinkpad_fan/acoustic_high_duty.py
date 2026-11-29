@@ -1,15 +1,11 @@
 """High-duty local fan diagnostics; no PCM, speech recording or network."""
 import argparse
-import json
-import math
 import pathlib
 import sys
 import time
 import numpy as np
 
 ROOT = pathlib.Path('D:/theseus-hardware')
-SOURCE = pathlib.Path('E:/local-lab/tools/thinkpad_fan')
-sys.path.insert(0, str(SOURCE))
 SECONDS = 20
 CAP = 128 * 1024**2
 BANDS = (25, 1000, 4000, 8000, 12000, 16000)
@@ -91,5 +87,12 @@ if __name__=='__main__':
     p.add_argument('--expires',type=int)
     a=p.parse_args()
     if a.selftest:selftest()
-    elif a.expires:run(a.expires)
+    elif a.expires:
+        if sys.stdout is None or sys.stderr is None:
+            # Bounded per-process sink; JSON status remains the durable health record.
+            with open("NUL", "w", encoding="utf-8") as sink:
+                sys.stdout = sys.stderr = sink
+                run(a.expires)
+        else:
+            run(a.expires)
     else:p.error('explicit expiry required')

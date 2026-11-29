@@ -360,6 +360,13 @@ def main():
         import_polls(c,SOURCE)
         from r17_row_events import import_rows
         import_rows(c, ROOT/"r17-row-spool")
+        # Optional exporter failure must not invalidate committed base telemetry.
+        if (ROOT/"acoustic-import.enabled").is_file():
+            try:
+                from acoustic_ingest import import_optional
+                import_optional(c, ROOT)
+            except Exception as exc:
+                print("ACOUSTIC_DEGRADED", str(exc)[:200], flush=True)
         c.execute("checkpoint")
         print("WAREHOUSE",c.execute("select (select count(*) from events),(select count(*) from windows_events),(select count(*) from polls)").fetchone(),flush=True)
 
