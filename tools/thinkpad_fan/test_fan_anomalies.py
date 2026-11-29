@@ -122,3 +122,51 @@ def test_power_context_does_not_treat_missing_as_false(db):
         (0, None),
         (1, False),
     ]
+
+
+def test_fractional_acoustic_timestamp_matches_recorded_second(db):
+    for i in range(1, 16):
+        add(db, i, 2524)
+    add(db, 16, 1001)
+    add(db, 17, 4464)
+    db.execute(
+        "create table acoustic_seconds(schema_version int,first_utc_ns bigint,second int,timestamp_ns bigint,levels_dbfs double[],tones double[][])"
+    )
+    t = 1700000016250000000
+    db.execute("insert into acoustic_seconds values (2,?,0,?,[-60,-81,-65,-64,-82],[])", [t, t])
+    install(db)
+    assert db.execute("select rpm_samples,matched_min_rpm from fan_acoustic_candidates").fetchone() == (1, 1001)
+
+
+def test_power_overlaps_final_recorded_second(db):
+    for i in range(1, 16):
+        add(db, i, 2524)
+    add(db, 16, 1001)
+    db.execute("""create table cpu_limit_samples(start_ns bigint,end_ns bigint,pl1_w double,pl2_w double,
+        pl1_active boolean,pl2_active boolean,thermal_active boolean,prochot_active boolean)""")
+    t = 1700000016000000000
+    db.execute("insert into cpu_limit_samples values (?,?,51,51,true,false,false,true)", [t + 500000000, t + 600000000])
+    db.execute(
+        "insert into cpu_limit_samples values (?,?,51,51,true,false,false,false)", [t + 1000000000, t + 1100000000]
+    )
+    install(db)
+    assert db.execute("select power_samples,any_prochot from fan_episode_power").fetchone() == (1, True)
+
+
+def test_cli_distinguishes_coverage_and_exposes_power(db):
+    from fan_anomalies import report
+
+    install(db)
+    assert report(db)["acoustic"]["observed_seconds"] == 0
+    db.execute(
+        "create table acoustic_seconds(schema_version int,first_utc_ns bigint,second int,timestamp_ns bigint,levels_dbfs double[],tones double[][])"
+    )
+    t = 1700000015000000000
+    db.execute("insert into acoustic_seconds values (2,?,0,?,[-60,-81,-83,-83,-82],[])", [t, t])
+    for i in range(1, 16):
+        add(db, i, 2524)
+    add(db, 16, 1001)
+    install(db)
+    r = report(db)
+    assert r["acoustic"] == {"observed_seconds": 1, "candidates": 0, "matched_candidates": 0}
+    assert len(r["power"]) == 1 and r["power"][0]["power_samples"] == 0 and r["power"][0]["any_prochot"] is None
