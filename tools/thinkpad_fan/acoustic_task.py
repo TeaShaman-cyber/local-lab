@@ -26,8 +26,11 @@ def task_xml(sid, start, expires, *, high_duty=False):
     add(
         add(task, "RegistrationInfo"),
         "Description",
-        ("Local fan acoustics: successive 20-second feature blocks. No WAV or network." if high_duty else
-         "Local fan acoustics: 15 seconds every five minutes, seven-day diagnostic trial. No WAV or network."),
+        (
+            "Local fan acoustics: successive 20-second feature blocks. No WAV or network."
+            if high_duty
+            else "Local fan acoustics: 15 seconds every five minutes, seven-day diagnostic trial. No WAV or network."
+        ),
     )
     trigger = add(add(task, "Triggers"), "TimeTrigger")
     rep = add(trigger, "Repetition")
