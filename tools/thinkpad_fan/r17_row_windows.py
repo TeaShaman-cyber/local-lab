@@ -122,6 +122,9 @@ def format_floor_record(raw):
     ):
         return f"PWM floor: UNKNOWN ({obs.status})\nObserved: {stamp}\nNo current qualified floor."
     floor, upper = q["floor_pwm"], q["upper_pwm"]
+    for name in ("output_pwm", "target_rpm", "processed_rpm"):
+        if q[name] is None:
+            q[name] = "UNKNOWN"
     state = "MAXIMUM" if floor == upper else "Elevated" if floor > 25 else "Baseline range"
     return (
         f"PWM floor: {floor} / {upper} — {state}\n"

@@ -71,3 +71,12 @@ def test_ui_receipt_rejects_unqualified_or_foreign_record():
 
     assert ui_record(raw(Observation('complete', STATE, STATE, ROW, ROW))) == 'R17F1 unknown\n'
     assert ui_record(raw(Observation('lock_unavailable'))) == 'R17F1 unknown\n'
+
+
+def test_partial_agreement_displays_unknown_not_none():
+    other = struct.pack('<5H', 2550, 5274, 499, 500, 500)
+    msg = format_floor_record(raw(Observation('complete', STATE, STATE, ROW, other)))
+    assert '500 / 500' in msg
+    assert 'Output PWM: UNKNOWN' in msg
+    assert '2550 / UNKNOWN' in msg
+    assert 'None' not in msg
