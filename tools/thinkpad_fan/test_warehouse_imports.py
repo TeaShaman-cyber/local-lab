@@ -270,3 +270,119 @@ def test_main_mid_import_reserve_refusal_preserves_committed_trace(
         assert c.execute("select count(*) from windows_events").fetchone() == (0,)
         assert c.execute("select count(*) from polls").fetchone() == (0,)
     assert h.SOURCE.is_file()
+
+def _capture_fakes(tmp_path, monkeypatch, *, session=b"providers"):
+    monkeypatch.setattr(h.time, "time_ns", lambda: 123456789)
+    anchors = iter([
+        {"tick_before": 100, "tick_after": 101, "unix_ns": 1000000000},
+        {"tick_before": 200, "tick_after": 201, "unix_ns": 1100000000},
+    ])
+    monkeypatch.setattr(h, "anchor", lambda: next(anchors))
+    profile = h.Path(h.__file__).with_name("hardware_providers.txt").read_bytes()
+    calls = []
+
+    def command(args, timeout=30):
+        calls.append(("command", tuple(map(str, args)), timeout))
+        return SimpleNamespace(returncode=1, stdout=b"")
+
+    def checked(args, timeout=30):
+        calls.append(("checked", tuple(map(str, args)), timeout))
+        if args[:2] == ["logman", "query"]:
+            return profile if session == b"providers" else session
+        return b""
+
+    monkeypatch.setattr(h, "command", command)
+    monkeypatch.setattr(h, "checked", checked)
+    return profile, calls
+
+
+def test_capture_writes_bounded_segment_and_stops_owned_session(tmp_path, monkeypatch):
+    profile, calls = _capture_fakes(tmp_path, monkeypatch)
+    cpu_calls = []
+    platform_reader = object()
+
+    def collect_interval(seconds, reader):
+        cpu_calls.append((seconds, reader))
+        return {"samples": [{"package_w": 10.5}]}
+
+    monkeypatch.setitem(sys.modules, "cpu_limits",
+                        SimpleNamespace(collect_interval=collect_interval))
+    monkeypatch.setitem(sys.modules, "cpu_limits_windows",
+                        SimpleNamespace(PlatformReader=platform_reader))
+
+    folder = h.capture(tmp_path, 7)
+
+    assert folder == tmp_path / "etl" / "segment-123456789"
+    assert (folder / "providers.txt").read_bytes() == profile
+    assert (folder / "session.txt").read_bytes() == profile
+    assert json.loads((folder / "cpu-limits.json").read_text()) == {
+        "samples": [{"package_w": 10.5}]
+    }
+    assert json.loads((folder / "anchors.json").read_text()) == [
+        {"tick_before": 100, "tick_after": 101, "unix_ns": 1000000000},
+        {"tick_before": 200, "tick_after": 201, "unix_ns": 1100000000},
+    ]
+    assert cpu_calls == [(7, platform_reader)]
+    checked_calls = [args for kind, args, _ in calls if kind == "checked"]
+    assert [args[1] for args in checked_calls] == ["start", "query", "stop"]
+    assert "-max" in checked_calls[0] and "16" in checked_calls[0]
+
+
+def test_capture_refuses_existing_owned_session_before_creating_segment(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        h, "command",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"already running"),
+    )
+    monkeypatch.setattr(h, "checked", lambda *args, **kwargs: pytest.fail("unexpected checked"))
+
+    with pytest.raises(RuntimeError, match="owned session already running"):
+        h.capture(tmp_path, 7)
+
+    assert not (tmp_path / "etl").exists()
+
+
+def test_capture_provider_readback_mismatch_still_stops_session(tmp_path, monkeypatch):
+    _, calls = _capture_fakes(tmp_path, monkeypatch, session=b"missing providers")
+    monkeypatch.setitem(
+        sys.modules, "cpu_limits",
+        SimpleNamespace(collect_interval=lambda *args: pytest.fail("unexpected collection")),
+    )
+    monkeypatch.setitem(
+        sys.modules, "cpu_limits_windows",
+        SimpleNamespace(PlatformReader=object()),
+    )
+
+    with pytest.raises(RuntimeError, match="provider readback mismatch"):
+        h.capture(tmp_path, 7)
+
+    checked_calls = [args for kind, args, _ in calls if kind == "checked"]
+    assert [args[1] for args in checked_calls] == ["start", "query", "stop"]
+    folder = tmp_path / "etl" / "segment-123456789"
+    assert (folder / "providers.txt").is_file()
+    assert (folder / "session.txt").read_bytes() == b"missing providers"
+    assert not (folder / "cpu-limits.json").exists()
+    assert not (folder / "anchors.json").exists()
+
+
+def test_capture_cpu_failure_still_stops_session_and_retains_segment(tmp_path, monkeypatch):
+    profile, calls = _capture_fakes(tmp_path, monkeypatch)
+
+    def reject(*args):
+        raise RuntimeError("cpu sampling failed")
+
+    monkeypatch.setitem(sys.modules, "cpu_limits", SimpleNamespace(collect_interval=reject))
+    monkeypatch.setitem(
+        sys.modules, "cpu_limits_windows",
+        SimpleNamespace(PlatformReader=object()),
+    )
+
+    with pytest.raises(RuntimeError, match="cpu sampling failed"):
+        h.capture(tmp_path, 7)
+
+    checked_calls = [args for kind, args, _ in calls if kind == "checked"]
+    assert [args[1] for args in checked_calls] == ["start", "query", "stop"]
+    folder = tmp_path / "etl" / "segment-123456789"
+    assert (folder / "providers.txt").read_bytes() == profile
+    assert (folder / "session.txt").read_bytes() == profile
+    assert not (folder / "cpu-limits.json").exists()
+    assert not (folder / "anchors.json").exists()
