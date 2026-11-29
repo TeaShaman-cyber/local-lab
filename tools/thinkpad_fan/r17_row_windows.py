@@ -8,8 +8,8 @@ import ctypes as c
 import datetime as dt
 import hashlib
 import os
-import tempfile
 import struct
+import tempfile
 import time
 from ctypes import wintypes as w
 from pathlib import Path

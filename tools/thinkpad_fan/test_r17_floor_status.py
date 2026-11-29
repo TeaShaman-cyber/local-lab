@@ -59,7 +59,7 @@ def test_mutex_timeout_never_opens_driver():
 
 
 def test_ui_receipt_is_numeric_and_boot_scoped():
-    from r17_row_windows import ui_record, SOURCE_ID
+    from r17_row_windows import SOURCE_ID, ui_record
 
     data = encode(Observation('complete', STATE, STATE, ROW, ROW),
                   1000, 1406, 1000000000, 1406000000, SOURCE_ID)
