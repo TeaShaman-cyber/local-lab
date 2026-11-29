@@ -449,3 +449,73 @@ def test_integrated_invalid_wall_stamp_retains_stale_record():
         init(c)
         assert import_tpfan_rows(c, raw, "run-a") == 1
         assert c.execute("select quality,floor_pwm from r17_rows").fetchone() == ("stale", None)
+
+
+@pytest.mark.parametrize("upper,floor,output,expected", [
+    (0, 0, 0, (None, None, None)),
+    (1, 0, 1, (1, 0, 1)),
+    (500, 500, 0, (500, 500, 0)),
+    (500, 500, 500, (500, 500, 500)),
+    (501, 25, 149, (None, None, None)),
+    (499, 500, 149, (None, None, None)),
+    (500, 25, 501, (500, 25, None)),
+])
+def test_qualification_joint_pwm_bounds(upper, floor, output, expected):
+    from r17_row import Observation
+
+    row = struct.pack("<5H", 8191, 8192, output, upper, floor)
+    state = (1, 1, 6, 96)
+    result = qualify(Observation("complete", state, state, row, row))
+    assert (result["upper_pwm"], result["floor_pwm"], result["output_pwm"]) == expected
+    assert result["target_rpm"] == 8191
+    assert result["processed_rpm"] is None
+    assert result["quality"] == "partial_agreement"
+
+
+@pytest.mark.parametrize("case", ["short_a", "short_b", "missing_a", "missing_b", "changed", "failed"])
+def test_qualification_rejects_inadmissible_observation(case):
+    from dataclasses import replace
+
+    from r17_row import Observation
+
+    row = struct.pack("<5H", 2550, 2524, 149, 500, 25)
+    state = (1, 1, 6, 96)
+    obs = Observation("complete", state, state, row, row)
+    changes = {
+        "short_a": {"row_a": row[:-1]},
+        "short_b": {"row_b": row[:-1]},
+        "missing_a": {"row_a": None},
+        "missing_b": {"row_b": None},
+        "changed": {"after": (1, 0, 6, 96)},
+        "failed": {"status": "restore_unverified"},
+    }
+    assert qualify(replace(obs, **changes[case])) == {
+        "target_rpm": None, "processed_rpm": None, "output_pwm": None,
+        "upper_pwm": None, "floor_pwm": None, "quality": "unavailable",
+    }
+
+
+def test_qualification_all_field_agreement_patterns():
+    from itertools import product
+
+    from r17_row import Observation
+
+    state = (1, 1, 6, 96)
+    values = (2550, 2524, 149, 500, 25)
+    for agreement in product((False, True), repeat=5):
+        other = tuple(v if same else v - 1 for v, same in zip(values, agreement))
+        result = qualify(Observation("complete", state, state, struct.pack("<5H", *values),
+                                     struct.pack("<5H", *other)))
+        bounds = agreement[3] and agreement[4]
+        expected = (
+            values[0] if agreement[0] else None,
+            values[1] if agreement[1] else None,
+            values[2] if bounds and agreement[2] else None,
+            values[3] if bounds else None,
+            values[4] if bounds else None,
+        )
+        assert tuple(result.values())[:-1] == expected
+        quality = "repeatable" if all(agreement) else "partial_agreement" if any(
+            v is not None for v in expected
+        ) else "unavailable"
+        assert result["quality"] == quality
