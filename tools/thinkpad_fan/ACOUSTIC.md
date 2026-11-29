@@ -1,0 +1,44 @@
+# Optional acoustic exporter (#289)
+
+The microphone task is independent of the hardware warehouse. It writes bounded
+local JSON summaries atomically; the hardware warehouse is the only regular
+DuckDB writer. No waveform, full spectrogram, speech transcription or network
+upload. The diagnostic trial still expires at its explicit UTC deadline; the
+high-duty task yields to other capture sessions. It is not gapless audio.
+The high-duty producer requires NumPy (Windows pilot tested with 2.5.5).
+The importer requires no NumPy, microphone, or native audio backend.
+
+Install a new trial with the existing acoustic_task.py --install --high-duty
+command; it refuses to overwrite an existing task. To migrate an existing
+trial, retain the endpoint and expiry and replace its task XML with task_xml
+(..., high_duty=True). Stop the previous task first; do not run two collectors.
+Only enable the microphone task with the operator's explicit consent.
+Stop and disable 'Theseus Fan Acoustic Diagnostics' in Task Scheduler to stop
+capture. Keep old JSON records for provenance.
+
+Opt in to ingestion by creating D:/theseus-hardware/acoustic-import.enabled.
+Removing this marker disables ingestion on the next warehouse run; it does not
+drop historical tables, stop the microphone, or affect the other exporters.
+If the optional module fails, the warehouse logs ACOUSTIC_DEGRADED and
+checkpoints the already-committed core telemetry. No second scheduled DB writer.
+
+acoustic_captures keys (schema_version, first_utc_ns), with SHA-256, sample
+rate/count, band edges, gap and stable peaks. acoustic_seconds stores UTC
+second start, levels_dbfs and high-frequency peak triples (Hz, dBFS,
+prominence dB). Schema 1 is the old 15s/5min median-band report (up to 8kHz);
+schema 2 is the high-duty maximum-window band power and peak report (up to
+16kHz). Do not compare the two estimators as if interchangeable. UTC wall-time
+joins to poll_wall_times are coarse, not proof of physical simultaneity.
+Only numeric diagnostic fields are ingested. Immutable file replay is
+idempotent (unchanged size/mtime is the fast path); changed content for an
+existing key is rejected and never replaces evidence. At most 512 new captures
+per cycle. Malformed files stay on disk. Old and new source folders remain
+available for independent validation. Database schema is additive.
+
+Example:
+    select timestamp_ns, tones[2][1] as peak_hz, tones[2][2] as dbfs
+    from acoustic_seconds where schema_version=2 order by timestamp_ns desc limit 20;
+
+Rollback: remove opt-in marker; stop/disable task if desired; keep database
+history and restore previous task XML only when appropriate. The source-only
+change does not itself activate recording or ingestion.

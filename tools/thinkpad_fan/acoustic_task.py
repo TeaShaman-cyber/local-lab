@@ -12,7 +12,7 @@ from hardware_task import NS, ROOT, SOURCE, gui_subsystem
 NAME = "Theseus Fan Acoustic Diagnostics"
 
 
-def task_xml(sid, start, expires):
+def task_xml(sid, start, expires, *, high_duty=False):
     def q(name):
         return f"{{{NS}}}{name}"
 
@@ -26,11 +26,15 @@ def task_xml(sid, start, expires):
     add(
         add(task, "RegistrationInfo"),
         "Description",
-        "Local fan acoustics: 15 seconds every five minutes, seven-day diagnostic trial. No WAV or network.",
+        (
+            "Local fan acoustics: successive 20-second feature blocks. No WAV or network."
+            if high_duty
+            else "Local fan acoustics: 15 seconds every five minutes, seven-day diagnostic trial. No WAV or network."
+        ),
     )
     trigger = add(add(task, "Triggers"), "TimeTrigger")
     rep = add(trigger, "Repetition")
-    add(rep, "Interval", "PT5M")
+    add(rep, "Interval", "PT1M" if high_duty else "PT5M")
     add(rep, "Duration", "P7D")
     add(rep, "StopAtDurationEnd", "false")
     add(trigger, "StartBoundary", start)
@@ -46,13 +50,14 @@ def task_xml(sid, start, expires):
         ("StopIfGoingOnBatteries", "false"),
         ("StartWhenAvailable", "false"),
         ("WakeToRun", "false"),
-        ("ExecutionTimeLimit", "PT1M"),
+        ("ExecutionTimeLimit", "PT0S" if high_duty else "PT1M"),
         ("Enabled", "true"),
     ):
         add(settings, name, value)
     action = add(add(task, "Actions", Context="Author"), "Exec")
     add(action, "Command", str(ROOT / "venv/Scripts/pythonw.exe"))
-    add(action, "Arguments", f'"{SOURCE / "acoustic_periodic.py"}" --expires {expires}')
+    script = "acoustic_high_duty.py" if high_duty else "acoustic_periodic.py"
+    add(action, "Arguments", f'"{SOURCE / script}" --expires {expires}')
     add(action, "WorkingDirectory", str(ROOT))
     return ET.tostring(task, encoding="utf-16", xml_declaration=True)
 
@@ -60,7 +65,8 @@ def task_xml(sid, start, expires):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--install", action="store_true", required=True)
-    p.parse_args()
+    p.add_argument("--high-duty", action="store_true")
+    args = p.parse_args()
     from acoustic_windows import current_endpoint_id
 
     if not gui_subsystem(ROOT / "venv/Scripts/pythonw.exe"):
@@ -85,7 +91,7 @@ def main():
     start = (dt.datetime.now() + dt.timedelta(minutes=1)).replace(microsecond=0).isoformat()
     expires = int(time.time()) + 7 * 86400
     path = folder / "task.xml"
-    path.write_bytes(task_xml(sid, start, expires))
+    path.write_bytes(task_xml(sid, start, expires, high_duty=args.high_duty))
     subprocess.run(["schtasks", "/Create", "/TN", NAME, "/XML", str(path)], check=True)
 
 
