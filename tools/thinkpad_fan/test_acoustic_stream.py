@@ -149,3 +149,46 @@ def test_multiple_blocks_in_one_stream(tmp_path, monkeypatch):
     c.run(tmp_path, 100)
     assert starts == ["pinned"]
     assert writes == [(1_000_000_000, 0, 48000), (2_000_000_000, 2_000_000_000, 48000)]
+
+
+def test_interruption_receipt_survives_next_status(tmp_path, monkeypatch):
+    import json
+
+    import acoustic_continuous as c
+    import acoustic_windows as w
+
+    (tmp_path / "acoustic-periodic").mkdir()
+    (tmp_path / "acoustic-periodic/endpoint.txt").write_text("pinned")
+    monkeypatch.setattr(c, "storage_gate", lambda *a: None)
+    now = [0]
+    monkeypatch.setattr(c.time, "time", lambda: now[0])
+    monkeypatch.setattr(c.time, "sleep", lambda _: now.__setitem__(0, now[0] + 1))
+
+    def capture(*args, **kwargs):
+        if now[0] == 0:
+            raise RuntimeError("microphone already in use")
+        now[0] = 100
+
+    monkeypatch.setattr(w, "capture", capture)
+    c.run(tmp_path, 100)
+    base = tmp_path / "acoustic-high-duty"
+    assert json.loads((base / "status.json").read_text())["status"] == "expired"
+    rows = [json.loads(line) for line in (base / "interruptions.jsonl").read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["reason"] == "microphone_busy"
+    assert rows[0]["last_end_ns"] == 0
+
+
+def test_receipt_is_bounded_and_does_not_store_arbitrary_error_text(tmp_path, monkeypatch):
+    import json
+
+    import acoustic_continuous as c
+
+    monkeypatch.setattr(c, "JOURNAL_CAP", 512)
+    for i in range(20):
+        c.record_interruption(tmp_path, 123, OSError("private path or device name"))
+    p = tmp_path / "interruptions.jsonl"
+    assert p.stat().st_size <= 512
+    rows = [json.loads(line) for line in p.read_text().splitlines()]
+    assert rows and all(r["reason"] == "os_error" for r in rows)
+    assert "private" not in p.read_text()
+    assert not c.record_interruption(tmp_path, 123, ValueError("invalid stream packet"))
