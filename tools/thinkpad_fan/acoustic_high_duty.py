@@ -13,19 +13,20 @@ CAP = 128 * 1024**2
 BANDS = (25, 1000, 4000, 8000, 12000, 16000)
 
 
-def features(data, rate, first):
+def features(data, rate, first, *, cover_tail=False):
     x = np.asarray(data, dtype=np.float64)
     if x.ndim != 1 or not 32000 <= rate <= 192000 or not np.isfinite(x).all() or not rate <= len(x) <= 30 * rate:
         raise ValueError("invalid capture")
     n = 8192
     hz = np.fft.rfftfreq(n, 1 / rate)
     win = np.hanning(n)
+    from acoustic_stream import window_starts
+
+    starts = window_starts(rate, n, n // 2) if cover_tail else range(0, rate - n + 1, n // 2)
     rows = []
     for sec in range(len(x) // rate):
         block = x[sec * rate : (sec + 1) * rate]
-        spec = np.array(
-            [np.abs(np.fft.rfft(block[i : i + n] * win)) ** 2 / n**2 for i in range(0, rate - n + 1, n // 2)]
-        )
+        spec = np.array([np.abs(np.fft.rfft(block[i : i + n] * win)) ** 2 / n**2 for i in starts])
         power = np.maximum(spec, 1e-18)
         energies = []
         tones = []

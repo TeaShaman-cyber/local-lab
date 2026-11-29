@@ -181,7 +181,8 @@ def admit_capture_packet(frames, flags, rate, accepted, elapsed, pos, qpc, buffe
         ) from exc
 
 
-def capture(seconds, raw=False, expected_endpoint=None):
+def capture(seconds, raw=False, expected_endpoint=None, *, stream=None, stop=None):
+    """Optional stream factory receives clock/format and returns a bounded packet consumer."""
     ole = C.OleDLL("ole32")
     ole.CoInitializeEx.argtypes = [C.c_void_p, W.DWORD]
     ole.CoCreateInstance.argtypes = [C.POINTER(GUID), C.c_void_p, W.DWORD, C.POINTER(GUID), C.POINTER(C.c_void_p)]
@@ -191,6 +192,7 @@ def capture(seconds, raw=False, expected_endpoint=None):
     data = []
     packets = []
     startup_excluded = []
+    accepted = 0
     try:
         dev = endpoint(ole, expected_endpoint)
         if expected_endpoint is not None and endpoint_id(dev, ole) != expected_endpoint:
@@ -241,6 +243,19 @@ def capture(seconds, raw=False, expected_endpoint=None):
         if 1 in sessions(dev):
             raise RuntimeError("microphone already in use")
         a = clock_anchor()
+        consumer = (
+            stream(
+                a,
+                {
+                    "format": [tag, ch, rate, bits],
+                    "buffer_frames": buffer_frames.value,
+                    "processing": "raw_requested" if raw else "default",
+                },
+                lambda: sessions(dev).count(1) > 1,
+            )
+            if stream is not None
+            else None
+        )
         call(client, 10, [])
         started = True
         end = time.monotonic() + seconds
@@ -249,7 +264,9 @@ def capture(seconds, raw=False, expected_endpoint=None):
         print("Recording fan diagnostics locally; please remain silent.", flush=True)
         previous_loop = time.monotonic()
         max_loop_ms = 0.0
-        while time.monotonic() < end and len(data) < limit:
+        while time.monotonic() < end and (consumer is not None or len(data) < limit):
+            if stop is not None and stop():
+                break
             loop_now = time.monotonic()
             max_loop_ms = max(max_loop_ms, (loop_now - previous_loop) * 1000)
             previous_loop = loop_now
@@ -259,7 +276,9 @@ def capture(seconds, raw=False, expected_endpoint=None):
                 check = time.monotonic() + 0.25
             n = C.c_uint32()
             call(cap, 5, [C.POINTER(C.c_uint32)], C.byref(n))
-            while n.value and time.monotonic() < end and len(data) < limit:
+            while n.value and time.monotonic() < end and (consumer is not None or len(data) < limit):
+                if stop is not None and stop():
+                    break
                 ptr = C.c_void_p()
                 frames = C.c_uint32()
                 flags = W.DWORD()
@@ -286,7 +305,7 @@ def capture(seconds, raw=False, expected_endpoint=None):
                         frames.value,
                         flags.value,
                         rate,
-                        len(data),
+                        accepted,
                         time.monotonic() - (end - seconds),
                         pos.value,
                         qpc.value,
@@ -297,18 +316,23 @@ def capture(seconds, raw=False, expected_endpoint=None):
                         # Release the packet before asking for the next size.
                         n.value = 0
                         continue
-                    take = min(frames.value, limit - len(data))
-                    packets.append((pos.value, take, qpc.value, flags.value))
+                    take = frames.value if consumer is not None else min(frames.value, limit - len(data))
                     if flags.value & 2:
-                        data.extend([0.0] * take)
+                        samples = [0.0] * take
                     else:
                         v = struct.unpack(
                             "<" + ("f" if tag == 3 else "h") * (frames.value * ch),
                             C.string_at(ptr, frames.value * align),
                         )
-                        data.extend((x if tag == 3 else x / 32768) for x in v[: take * ch : ch])
+                        samples = [x if tag == 3 else x / 32768 for x in v[: take * ch : ch]]
+                    accepted += take
                 finally:
                     call(cap, 4, [C.c_uint32], frames.value)
+                if consumer is not None:
+                    consumer.feed(samples, rate, pos.value, qpc.value, flags.value)
+                else:
+                    data.extend(samples)
+                    packets.append((pos.value, take, qpc.value, flags.value))
                 call(cap, 5, [C.POINTER(C.c_uint32)], C.byref(n))
             time.sleep(0.015)
         call(client, 11, [])
@@ -327,6 +351,8 @@ def capture(seconds, raw=False, expected_endpoint=None):
             release(client)
             release(dev)
             ole.CoUninitialize()
+    if stream is not None:
+        return None
     first = packet_clock(packets, rate)
     if len(data) < rate * (seconds - 1):
         raise ValueError("too little contiguous audio")

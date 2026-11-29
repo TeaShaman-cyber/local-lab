@@ -42,3 +42,25 @@ Example:
 Rollback: remove opt-in marker; stop/disable task if desired; keep database
 history and restore previous task XML only when appropriate. The source-only
 change does not itself activate recording or ingestion.
+
+## Continuous stream
+
+`acoustic_task.py --install --continuous` selects one WASAPI stream instead
+of reopening the endpoint every 20 seconds. Existing trials can migrate via
+`task_xml(..., continuous=True)`, retaining their expiry and endpoint. Stop
+the old task before switching. Each complete 20-second block is split into
+one-second features; the tail FFT window also covers the end of each second.
+Schema 2 remains readable; capture_quality records continuous and fft_tail_covered.
+The FFT geometry change can slightly affect maximum-band comparisons.
+
+Position, QPC and wall/tick clock checks reject discontinuities. The next
+capture explicitly records the gap. Disk/FFT processing is off the capture
+loop; at most one block queued/processing and one being assembled. Backlog,
+contention, or device/clock interruption causes stream restart, not invented
+samples. A partial block at shutdown is discarded. No permanent PCM; only
+compact local feature summaries. The 128 MiB spool cap and warehouse storage
+guard pause acquisition rather than erase evidence. Exact-key import is
+idempotent. Equal feature values at distinct times are not duplicates.
+Do not remove source summaries solely because imported: clock metadata is
+not fully represented in the DB. Stop and disable the microphone task to
+end the trial, independently of the import marker.

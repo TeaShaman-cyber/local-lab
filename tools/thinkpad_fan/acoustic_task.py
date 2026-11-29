@@ -12,7 +12,9 @@ from hardware_task import NS, ROOT, SOURCE, gui_subsystem
 NAME = "Theseus Fan Acoustic Diagnostics"
 
 
-def task_xml(sid, start, expires, *, high_duty=False):
+def task_xml(sid, start, expires, *, high_duty=False, continuous=False):
+    high_duty = high_duty or continuous
+
     def q(name):
         return f"{{{NS}}}{name}"
 
@@ -27,7 +29,9 @@ def task_xml(sid, start, expires, *, high_duty=False):
         add(task, "RegistrationInfo"),
         "Description",
         (
-            "Local fan acoustics: successive 20-second feature blocks. No WAV or network."
+            "Local fan acoustics: continuous stream, compact feature blocks. No WAV or network."
+            if continuous
+            else "Local fan acoustics: successive 20-second feature blocks. No WAV or network."
             if high_duty
             else "Local fan acoustics: 15 seconds every five minutes, seven-day diagnostic trial. No WAV or network."
         ),
@@ -56,7 +60,9 @@ def task_xml(sid, start, expires, *, high_duty=False):
         add(settings, name, value)
     action = add(add(task, "Actions", Context="Author"), "Exec")
     add(action, "Command", str(ROOT / "venv/Scripts/pythonw.exe"))
-    script = "acoustic_high_duty.py" if high_duty else "acoustic_periodic.py"
+    script = (
+        "acoustic_continuous.py" if continuous else "acoustic_high_duty.py" if high_duty else "acoustic_periodic.py"
+    )
     add(action, "Arguments", f'"{SOURCE / script}" --expires {expires}')
     add(action, "WorkingDirectory", str(ROOT))
     return ET.tostring(task, encoding="utf-16", xml_declaration=True)
@@ -66,6 +72,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--install", action="store_true", required=True)
     p.add_argument("--high-duty", action="store_true")
+    p.add_argument("--continuous", action="store_true")
     args = p.parse_args()
     from acoustic_windows import current_endpoint_id
 
@@ -91,7 +98,7 @@ def main():
     start = (dt.datetime.now() + dt.timedelta(minutes=1)).replace(microsecond=0).isoformat()
     expires = int(time.time()) + 7 * 86400
     path = folder / "task.xml"
-    path.write_bytes(task_xml(sid, start, expires, high_duty=args.high_duty))
+    path.write_bytes(task_xml(sid, start, expires, high_duty=args.high_duty, continuous=args.continuous))
     subprocess.run(["schtasks", "/Create", "/TN", NAME, "/XML", str(path)], check=True)
 
 
