@@ -327,3 +327,58 @@ def test_pending_startup_evidence_survives_before_any_poll(tmp_path):
         path.write_bytes(start+row+b"[28.11.2026 17:35:57] EcPair full "+",".join(str(vals[k]) for k in FIELDS).encode()+b"\n")
         import_polls(c,path)
         assert c.execute("select count(*) from r17_rows").fetchone()==(1,)
+
+
+def test_recent_log_tail_is_bounded_and_starts_at_a_line_boundary(tmp_path):
+    from hardware_warehouse import FIELDS
+    from r17_row_windows import live_level_one, read_recent_log
+
+    def poll(seq, tick):
+        row = dict.fromkeys(FIELDS, 0)
+        row.update(seq=seq, now=tick, begin_ms=tick-100, end_ms=tick-10,
+                   ok=1, mode=3, level=1, post_level=1, ack=1,
+                   cpu_valid=1, package=65, hottest=67)
+        return b"[29.11.2026 20:00:00] EcPair full " + ",".join(
+            str(row[k]) for k in FIELDS
+        ).encode() + b"\n"
+
+    path = tmp_path / "TPFanControl.log"
+    path.write_bytes(b"prefix-without-polls\n" + b"x" * 50000 + b"\n" +
+                     poll(1, 1000) + poll(2, 2000) + poll(3, 3000))
+    tail = read_recent_log(path, limit=4096)
+    assert len(tail) <= 4096
+    assert tail.startswith(b"[29.11.2026")
+    assert tail.endswith(poll(3, 3000))
+    live_level_one(tail, 3500)
+
+
+def test_sample_once_with_pythonw_stdout_none_still_releases_marker(tmp_path, monkeypatch):
+    import sys
+
+    import r17_row_windows as windows
+    from r17_row import Observation
+
+    class Port:
+        def __init__(self, module, wait_ms):
+            self.tick = 100
+        def now(self):
+            self.tick += 10
+            return self.tick
+
+    class Observer:
+        inhibited = False
+        def sample(self, transport):
+            return Observation("guard_rejected", (1, 0, 6, 96))
+
+    def publish(root, obs, begin_tick, end_tick, begin_ns, end_ns, source):
+        p = tmp_path / "receipt.json"
+        p.write_text("receipt")
+        return p
+
+    monkeypatch.setattr(windows, "preflight", lambda: (tmp_path, b"module"))
+    monkeypatch.setattr(windows, "PawnPort", Port)
+    monkeypatch.setattr(windows, "Observer", Observer)
+    monkeypatch.setattr(windows, "publish_record", publish)
+    monkeypatch.setattr(sys, "stdout", None)
+    windows.sample_once(0)
+    assert not (tmp_path / "r17-row-attempt.lock").exists()

@@ -5,27 +5,52 @@ fan command, firmware change, layout fallback or automatic retry.
 """
 
 import ctypes as c
+import datetime as dt
 import hashlib
+import os
 import struct
+import sys
+import tempfile
 import time
 from ctypes import wintypes as w
 from pathlib import Path
 
-from r17_row import Observer
-from r17_row_events import publish_record
+from r17_row import Observer, qualify
+from r17_row_events import decode, publish_record
 from r17_row_transport import StrictTransport
 
 MODULE = Path("E:/tpfan-qa/f4212a7-full-poll/LpcThinkpadEC.bin")
 MODULE_SHA = "54bbf7f10d3511abfff167597485926ddf1587045f6ae849671cfaa85f97a1db"
 SOURCE_ID = "R17ET45W-row56-PawnIO-strict-v1"
+UI_STATUS = Path("D:/theseus-hardware/r17-floor-ui.txt")
+
+
+def read_recent_log(path, limit=256 * 1024):
+    if type(limit) is not int or limit < 4096:
+        raise ValueError("invalid log-tail limit")
+    from snapshot import shared_open
+
+    with shared_open(Path(path)) as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        start = max(0, size - limit)
+        f.seek(start)
+        raw = f.read(limit)
+    if start:
+        boundary = raw.find(b"\n")
+        if boundary < 0:
+            return b""
+        raw = raw[boundary + 1:]
+    return raw
 
 
 def preflight():
     import winreg
 
     from hardware_warehouse import ROOT, SOURCE, check_room
-    from snapshot import shared_open
 
+    if (ROOT / "r17-row-attempt.lock").exists():
+        raise RuntimeError("diagnostic inhibit marker exists; inspect state, no retry")
     check_room(ROOT)
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as k:
         model = winreg.QueryValueEx(k, "SystemProductName")[0]
@@ -35,10 +60,9 @@ def preflight():
     module = MODULE.read_bytes()
     if hashlib.sha256(module).hexdigest() != MODULE_SHA:
         raise RuntimeError("unexpected PawnIO module")
-    with shared_open(SOURCE) as f:
-        raw = f.read(128 * 1024**2 + 1)
-    if len(raw) > 128 * 1024**2:
-        raise RuntimeError("source too large")
+    raw = read_recent_log(SOURCE)
+    if not raw:
+        raise RuntimeError("no complete recent log tail")
     tick = c.windll.kernel32.GetTickCount64
     tick.restype = c.c_ulonglong
     live_level_one(raw, tick())
@@ -76,8 +100,64 @@ def live_level_one(raw, now):
     return last
 
 
+def validate_wait_ms(ms):
+    if type(ms) is not int or ms not in (0, 1000, 3000):
+        raise ValueError("unsupported mutex admission wait")
+    return ms
+
+
+def ui_record(raw):
+    d, obs = decode(raw)
+    q = qualify(obs)
+    if (
+        d["source"] != SOURCE_ID
+        or d["end_tick"] - d["begin_tick"] > 2000
+        or abs(d["end_ns"] - d["begin_ns"] - (d["end_tick"] - d["begin_tick"]) * 1000000) > 32000000
+        or q["floor_pwm"] is None
+    ):
+        return "R17F1 unknown\n"
+    return f"R17F1 {q['floor_pwm']} {q['upper_pwm']} {d['begin_tick']} {d['begin_ns'] // 1000000}\n"
+
+
+def publish_ui(text):
+    # Bounded, atomic projection of a qualified receipt. Not a control input.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", newline="\n",
+                                     dir=UI_STATUS.parent, delete=False) as tmp:
+        name = tmp.name
+        tmp.write(text)
+    try:
+        os.replace(name, UI_STATUS)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def format_floor_record(raw):
+    d, obs = decode(raw)
+    stamp = dt.datetime.fromtimestamp(d["end_ns"] / 1e9).astimezone().isoformat(timespec="seconds")
+    q = qualify(obs)
+    if (
+        d["end_tick"] - d["begin_tick"] > 2000
+        or abs(d["end_ns"] - d["begin_ns"] - (d["end_tick"] - d["begin_tick"]) * 1000000) > 32000000
+        or q["floor_pwm"] is None
+    ):
+        return f"PWM floor: UNKNOWN ({obs.status})\nObserved: {stamp}\nNo current qualified floor."
+    floor, upper = q["floor_pwm"], q["upper_pwm"]
+    for name in ("output_pwm", "target_rpm", "processed_rpm"):
+        if q[name] is None:
+            q[name] = "UNKNOWN"
+    state = "MAXIMUM" if floor == upper else "Elevated" if floor > 25 else "Baseline range"
+    return (
+        f"PWM floor: {floor} / {upper} — {state}\n"
+        f"Output PWM: {q['output_pwm']}\n"
+        f"Target / EC RPM: {q['target_rpm']} / {q['processed_rpm']}\n"
+        f"Observed: {stamp}\nQuality: {q['quality']}\n"
+        "One-shot measurement; not a continuously updated value."
+    )
+
+
 class PawnPort:
-    def __init__(self, module):
+    def __init__(self, module, wait_ms=0):
+        self.wait_ms = validate_wait_ms(wait_ms)
         self.module = module
         self.k = c.WinDLL("kernel32", use_last_error=True)
         self.m = self.h = None
@@ -113,7 +193,7 @@ class PawnPort:
         self.m = self.openmutex(0x00100001, False, r"Global\Access_EC")
         if not self.m:
             raise c.WinError(c.get_last_error())
-        result = self.wait(self.m, 0)
+        result = self.wait(self.m, self.wait_ms)
         if result != 0:
             if result == 0x80:
                 self.owned = True
@@ -184,20 +264,14 @@ class PawnPort:
         return struct.unpack("<q", self.execute("ioctl_pio_read", 0x1600, n=8))[0] & 255
 
 
-def main():
-    import argparse
-
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--sample", action="store_true")
-    args = p.parse_args()
-    if not args.sample:
-        p.error("one explicit sample required; no automatic sampling")
+def sample_once(wait_ms=0):
+    wait_ms = validate_wait_ms(wait_ms)
     root, module = preflight()
     marker = root / "r17-row-attempt.lock"
     # Crash or uncertain hardware state is a permanent stop, not a retry signal.
     with marker.open("x", encoding="ascii") as f:
         f.write(str(time.time_ns()))
-    port = PawnPort(module)
+    port = PawnPort(module, wait_ms)
     observer = Observer()
     begin_tick = port.now()
     begin_ns = time.time_ns()
@@ -205,10 +279,43 @@ def main():
     end_tick = port.now()
     end_ns = time.time_ns()
     record = publish_record(root / "r17-row-spool", obs, begin_tick, end_tick, begin_ns, end_ns, SOURCE_ID)
-    print("R17", obs.status, record.name, "duration_ms", end_tick - begin_tick, flush=True)
+    if sys.stdout is not None:
+        print("R17", obs.status, record.name, "duration_ms", end_tick - begin_tick, flush=True)
     if observer.inhibited or obs.status in ("restore_unverified", "transport_uncertain"):
         raise RuntimeError("diagnostic inhibited; inspect state, no retry")
     marker.unlink()
+    return record
+
+
+def main():
+    import argparse
+
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--sample", action="store_true")
+    p.add_argument("--wait-ms", type=int, choices=(0, 1000, 3000), default=0)
+    display = p.add_mutually_exclusive_group()
+    display.add_argument("--show", action="store_true", help="show the result in a Windows dialog")
+    display.add_argument("--ui-status", action="store_true", help="publish local TPFan display receipt")
+    args = p.parse_args()
+    if not args.sample:
+        p.error("one explicit sample required; no automatic sampling")
+    if args.ui_status:
+        publish_ui("R17F1 unknown\n")
+    try:
+        record = sample_once(args.wait_ms)
+        raw = record.read_bytes()
+        if args.ui_status:
+            publish_ui(ui_record(raw))
+            return
+        message = format_floor_record(raw)
+    except Exception as exc:
+        if not args.show:
+            raise
+        message = f"PWM floor: UNKNOWN\n{type(exc).__name__}: {exc}\nNo automatic retry."
+    if args.show:
+        c.windll.user32.MessageBoxW(None, message, "Theseus — PWM floor", 0x40000)
+    else:
+        print(message, flush=True)
 
 
 if __name__ == "__main__":
