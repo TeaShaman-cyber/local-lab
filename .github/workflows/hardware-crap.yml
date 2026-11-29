@@ -98,7 +98,16 @@ jobs:
           jq -er '.scope[]' "$EVIDENCE/report.json" | LC_ALL=C sort -u > "$RUNNER_TEMP/measured-paths"
           test -s "$RUNNER_TEMP/measured-paths"
           test -z "$(comm -13 "$RUNNER_TEMP/all-paths" "$RUNNER_TEMP/measured-paths")"
-          if grep -Eq '[,[:space:]*?]' "$RUNNER_TEMP/all-paths"; then
+          # Literal Sonar exclusion patterns: reject delimiters, whitespace,
+          # globs and Git's quoted-path escapes. Exercise the exact predicate.
+          invalid_path='[,[:space:]*?"\\]'
+          for path in tools/thinkpad_fan/r17_row.py .github/workflows/hardware-crap.yml; do
+            if printf '%s\n' "$path" | grep -Eq "$invalid_path"; then exit 1; fi
+          done
+          for path in 'a,b' 'a b' $'a\tb' 'a*b' 'a?b' '"a"' 'a\b'; do
+            printf '%s\n' "$path" | grep -Eq "$invalid_path"
+          done
+          if grep -Eq "$invalid_path" "$RUNNER_TEMP/all-paths"; then
             echo "Coverage exclusions require literal unambiguous paths" >&2
             exit 1
           fi
