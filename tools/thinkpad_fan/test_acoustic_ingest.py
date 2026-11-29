@@ -110,3 +110,41 @@ def test_legacy_partial_final_second_is_not_lost(tmp_path):
     p.write_text(json.dumps(obj))
     _, rows = a.parse(p, 1)
     assert rows[-1][2] == 14
+
+
+@pytest.mark.parametrize("schema", [1, 2])
+def test_parse_preserves_record_and_ordered_rows(tmp_path, schema):
+    import hashlib
+
+    p = fixture(tmp_path, schema)
+    raw = p.read_bytes()
+    record, rows = a.parse(p, schema)
+    t = 1795948430599729500
+    assert record == (
+        schema, t, hashlib.sha256(raw).hexdigest(), 48000, 720000,
+        None if schema == 1 else 0, a.EDGES[schema],
+        [[170.0, -60.0, 12.0]] if schema == 1 else [], len(raw),
+        p.stat().st_mtime_ns,
+    )
+    expected = range(2, 14) if schema == 1 else range(15)
+    assert [r[:4] for r in rows] == [(schema, t, i, t + i * a.NS) for i in expected]
+
+
+@pytest.mark.parametrize("case", ["gap", "incomplete", "noncontiguous", "bands", "too_many_peaks"])
+def test_parse_rejects_schema_boundaries(tmp_path, case):
+    version = 1 if case == "too_many_peaks" else 2
+    p = fixture(tmp_path, version)
+    v = json.loads(p.read_text())
+    if case == "gap":
+        v["gap_ns"] = 2**63
+    elif case == "incomplete":
+        v["seconds"].pop()
+    elif case == "noncontiguous":
+        v["seconds"].pop(1)
+    elif case == "bands":
+        v["seconds"][0][1].pop()
+    else:
+        v["stable_peaks"] *= 33
+    p.write_text(json.dumps(v))
+    with pytest.raises(ValueError):
+        a.parse(p, version)
