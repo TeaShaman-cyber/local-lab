@@ -386,3 +386,82 @@ def test_capture_cpu_failure_still_stops_session_and_retains_segment(tmp_path, m
     assert (folder / "session.txt").read_bytes() == profile
     assert not (folder / "cpu-limits.json").exists()
     assert not (folder / "anchors.json").exists()
+
+
+def test_import_polls_rejects_oversized_snapshot_before_parsing(monkeypatch):
+    class Huge:
+        def __len__(self):
+            return 128 * 1024**2 + 1
+
+    reads = []
+
+    class Reader:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, limit):
+            reads.append(limit)
+            return Huge()
+
+    monkeypatch.setitem(sys.modules, "snapshot", SimpleNamespace(shared_open=lambda _: Reader()))
+
+    with duckdb.connect() as c:
+        h.init(c)
+        with pytest.raises(RuntimeError, match="exceeds 128MiB"):
+            h.import_polls(c, "oversized.log")
+        assert c.execute("select count(*) from polls").fetchone() == (0,)
+
+    assert reads == [128 * 1024**2 + 1]
+
+
+def test_import_polls_without_full_poll_or_r17_evidence_is_rejected(tmp_path):
+    source = tmp_path / "TPFanControl.log"
+    source.write_bytes(b"[28.11.2026 15:09:47] unrelated log line\n")
+
+    with duckdb.connect() as c:
+        h.init(c)
+        with pytest.raises(RuntimeError, match="no full polls"):
+            h.import_polls(c, source)
+        assert c.execute("select count(*) from polls").fetchone() == (0,)
+        assert c.execute("select count(*) from r17_rows").fetchone() == (0,)
+
+
+def test_import_polls_rolls_back_all_runs_when_later_run_fails(tmp_path, monkeypatch):
+    def poll(seq, tick, stamp):
+        values = dict.fromkeys(h.FIELDS, 0)
+        values.update(seq=seq, now=tick, begin_ms=tick - 100, end_ms=tick - 10)
+        return (
+            f"[{stamp}] EcPair full ".encode()
+            + ",".join(str(values[k]) for k in h.FIELDS).encode()
+            + b"\n"
+        )
+
+    marker = b"[28.11.2026 15:14:02] Port backend: PawnIO test\n"
+    source = tmp_path / "TPFanControl.log"
+    source.write_bytes(
+        poll(1, 84000000, "28.11.2026 15:09:47")
+        + marker
+        + poll(1, 22843, "28.11.2026 15:14:03")
+    )
+    calls = []
+
+    def import_run(c, identity, raw, rows, appended=False):
+        calls.append((identity, rows[0][0], appended))
+        c.execute("insert into import_probe values (?)", [len(calls)])
+        if appended:
+            raise RuntimeError("later run rejected")
+
+    monkeypatch.setattr(h, "import_poll_run", import_run)
+
+    with duckdb.connect() as c:
+        h.init(c)
+        c.execute("create table import_probe(v integer)")
+        with pytest.raises(RuntimeError, match="later run rejected"):
+            h.import_polls(c, source)
+        assert c.execute("select count(*) from import_probe").fetchone() == (0,)
+        assert c.execute("select count(*) from polls").fetchone() == (0,)
+
+    assert [(seq, appended) for _, seq, appended in calls] == [(1, False), (1, True)]

@@ -202,18 +202,35 @@ def import_windows(c):
             raise
         print("EVENTLOG",channel,len(rows),"CAPPED" if len(rows)>=LIMIT else "OK",flush=True)
 
-def import_polls(c, source, identity_source=None):
+def _read_poll_snapshot(source):
     from snapshot import shared_open
     with shared_open(source) as f:
         raw=f.read(128*1024**2+1)
     if len(raw)>128*1024**2:
         raise RuntimeError("poll snapshot exceeds 128MiB; split before import")
+    return raw
+
+
+def _import_poll_segments(c, source, segments):
+    c.execute("begin")
+    try:
+        for index,(chunk,rows) in enumerate(segments):
+            import_poll_run(c,source,chunk,rows,appended=index>0)
+        c.execute("commit")
+    except Exception:
+        c.execute("rollback")
+        raise
+
+
+def import_polls(c, source, identity_source=None):
+    raw=_read_poll_snapshot(source)
+    identity=identity_source or source
     # R17 failure evidence is independent of a completed ordinary poll.
     # Commit it even if the service exits before its first full-poll record.
     from r17_row_events import import_tpfan_rows
     c.execute("begin")
     try:
-        observed=import_tpfan_rows(c,raw,identity_source or source)
+        observed=import_tpfan_rows(c,raw,identity)
         c.execute("commit")
     except Exception:
         c.execute("rollback")
@@ -225,14 +242,7 @@ def import_polls(c, source, identity_source=None):
             print("R17_ONLY",observed,flush=True)
             return
         raise RuntimeError("no full polls")
-    c.execute("begin")
-    try:
-        for index,(chunk,rows) in enumerate(segments):
-            import_poll_run(c, identity_source or source, chunk, rows, appended=index>0)
-        c.execute("commit")
-    except Exception:
-        c.execute("rollback")
-        raise
+    _import_poll_segments(c,identity,segments)
     print("POLLS",sum(len(rows) for _,rows in segments),"RUNS",len(segments),flush=True)
 
 def import_poll_run(c, source, raw, rows, appended=False):
