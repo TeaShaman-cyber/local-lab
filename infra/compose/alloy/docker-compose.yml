@@ -1,0 +1,65 @@
+name: theseus-alloy
+
+# Candidate only, issue #330. Do not activate until the state and parity gates
+# in README.md pass. Existing Windows Alloy remains authoritative meanwhile.
+services:
+  alloy:
+    profiles: [cutover]
+    image: grafana/alloy@sha256:2fc2ae17ed3b712e37047724efd1cdf7a4124016c0b7522ac469dab0ddf8a8d7
+    pull_policy: never
+    container_name: theseus-alloy-linux
+    restart: "no"
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    env_file:
+      - ${ALLOY_ENV_FILE:-D:/theseus-monitoring/alloy.env}
+    environment:
+      WINDOWS_EXPORTER_INSTANCE: spoklad
+    ports:
+      - "127.0.0.1:12346:12345"
+    volumes:
+      - type: bind
+        source: ${ALLOY_LINUX_CONFIG:-D:/theseus-monitoring/alloy-linux/config.alloy}
+        target: /etc/alloy/config.alloy
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../../monitoring/alloy/blackbox.yml
+        target: /etc/alloy/blackbox.yml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${HERMES_LOG_DIR:-C:/Users/s.poklad/AppData/Local/hermes/logs}
+        target: /host/hermes
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: E:/tpfan-qa/telemetry/tpfan-20261127.csv.jsonl
+        target: /host/tpfan/tpfan-20261127.csv.jsonl
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: E:/tpfan-qa/telemetry/spool
+        target: /host/tpfan/spool
+        read_only: true
+        bind:
+          create_host_path: false
+      - state:/var/lib/alloy/data
+    networks:
+      - docker-proxy
+
+volumes:
+  state:
+    name: theseus-alloy-linux-state
+
+networks:
+  docker-proxy:
+    external: true
+    name: docker-proxy-lattice_default
