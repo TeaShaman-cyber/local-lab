@@ -1,14 +1,8 @@
 name: Hardware warehouse advisory CRAP
 on:
   pull_request:
-    paths:
-      - 'tools/thinkpad_fan/**'
-      - '.github/workflows/hardware-crap.yml'
   push:
     branches: [main]
-    paths:
-      - 'tools/thinkpad_fan/**'
-      - '.github/workflows/hardware-crap.yml'
   workflow_dispatch:
 concurrency:
   group: hardware-crap-${{ github.event.pull_request.number || github.ref }}
