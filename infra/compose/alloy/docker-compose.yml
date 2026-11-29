@@ -1,14 +1,14 @@
 name: theseus-alloy
 
-# Candidate only, issue #330. Do not activate until the state and parity gates
-# in README.md pass. Existing Windows Alloy remains authoritative meanwhile.
+# Issue #330: explicit first activation after the state and parity gates.
+# The external volume must already exist; never initialize it implicitly.
 services:
   alloy:
     profiles: [cutover]
     image: grafana/alloy@sha256:2fc2ae17ed3b712e37047724efd1cdf7a4124016c0b7522ac469dab0ddf8a8d7
     pull_policy: never
     container_name: theseus-alloy-linux
-    restart: "no"
+    restart: unless-stopped
     command:
       - run
       - --server.http.listen-addr=0.0.0.0:12345
@@ -58,6 +58,7 @@ services:
 volumes:
   state:
     name: theseus-alloy-linux-state
+    external: true
 
 networks:
   docker-proxy:

@@ -1,7 +1,7 @@
 # Alloy Linux migration candidate (#330)
 
 **Not deployed.** Windows Alloy remains the active writer. This Compose profile
-is intentionally opt-in and has no automatic restart until acceptance. It
+is intentionally opt-in; after activation it uses restart: unless-stopped. It
 does not replace Hermes OTLP/Tempo, OhmGraphite, the independent Docker OTel
 collector, or the local hardware warehouse.
 
@@ -75,7 +75,7 @@ scripts until their credential route is migrated separately.
    source, not only the Alloy ready endpoint. Measure Windows total CPU,
    WSL/container CPU, memory, file polling, request bytes, drops/retries and
    actual network use against comparable windows. Confirm reboot/autostart
-   ordering before enabling restart policy. Keep old service config/state.
+   ordering with the configured restart policy. Keep old service config/state.
 
 Rollback: stop the candidate, verify no second sender, restart the native
 service with its original configuration/state. Account for records sent by

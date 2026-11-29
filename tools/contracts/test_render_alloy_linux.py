@@ -67,3 +67,11 @@ def test_docker_retention_guard_is_scoped():
     guard = '  stage.drop {\n    older_than = "167h"\n    drop_counter_reason = "docker_outside_loki_window"\n  }'
     assert result.count(guard) == 1
     assert 'loki.process "container_logs" {\n' + guard in result
+
+
+def test_main_compose_preserves_cutover_volume_and_restart():
+    compose = TEMPLATE.parents[2] / 'compose/alloy/docker-compose.yml'
+    data = yaml.safe_load(compose.read_text(encoding='utf-8'))
+    assert data['services']['alloy']['profiles'] == ['cutover']
+    assert data['services']['alloy']['restart'] == 'unless-stopped'
+    assert data['volumes']['state'] == {'name': 'theseus-alloy-linux-state', 'external': True}

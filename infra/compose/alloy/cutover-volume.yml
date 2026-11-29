@@ -1,7 +1,0 @@
-services:
-  alloy:
-    restart: unless-stopped
-volumes:
-  state:
-    external: true
-    name: theseus-alloy-linux-state
