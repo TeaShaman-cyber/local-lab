@@ -453,3 +453,26 @@ run --rm --build analysis. Snapshot directory is configurable using
 HARDWARE_ANALYSIS_ROOT; no host API access and no shared DuckDB writer.
 Snapshots are derived data retained under the existing admission budget;
 do not infer continuous ETW coverage. Snapshot export is not scheduled.
+
+### On-demand PWM floor display (issue #289)
+
+The guarded R17 one-shot reader supports an explicit bounded admission wait:
+
+```powershell
+& D:/theseus-hardware/venv/Scripts/python.exe E:/local-lab/tools/thinkpad_fan/r17_row_windows.py --sample --wait-ms 3000
+```
+
+Use pythonw.exe and add --show for a local dialog; a desktop shortcut may
+target that interpreter with the same script and arguments. No recurring
+task, cloud request or automatic fan control is introduced. The default
+wait remains zero for existing automation; the explicit 3000 ms choice
+matches the successful live receipt on 29 Nov (floor 500/500). Lock timeout
+does not open the driver. The strict transport, supported-platform and
+cool acknowledged level-1 preflight, selector restoration and persistent
+uncertainty marker remain in force. A blocked or unqualified reading
+displays UNKNOWN, never a previous value as current. The dialog includes
+observation time and does not update automatically. The historical normal
+floor was 25; elevated values are diagnostic, not an automatic shutdown
+threshold. Keep the immutable spool for warehouse import. Do not repeat
+after uncertainty or remove the marker to force access. Integrated periodic
+acquisition is still a separate unresolved TPFan change (fork PR #12).

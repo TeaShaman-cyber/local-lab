@@ -5,14 +5,15 @@ fan command, firmware change, layout fallback or automatic retry.
 """
 
 import ctypes as c
+import datetime as dt
 import hashlib
 import struct
 import time
 from ctypes import wintypes as w
 from pathlib import Path
 
-from r17_row import Observer
-from r17_row_events import publish_record
+from r17_row import Observer, qualify
+from r17_row_events import decode, publish_record
 from r17_row_transport import StrictTransport
 
 MODULE = Path("E:/tpfan-qa/f4212a7-full-poll/LpcThinkpadEC.bin")
@@ -76,8 +77,36 @@ def live_level_one(raw, now):
     return last
 
 
+def validate_wait_ms(ms):
+    if type(ms) is not int or ms not in (0, 1000, 3000):
+        raise ValueError("unsupported mutex admission wait")
+    return ms
+
+
+def format_floor_record(raw):
+    d, obs = decode(raw)
+    stamp = dt.datetime.fromtimestamp(d["end_ns"] / 1e9).astimezone().isoformat(timespec="seconds")
+    q = qualify(obs)
+    if (
+        d["end_tick"] - d["begin_tick"] > 2000
+        or abs(d["end_ns"] - d["begin_ns"] - (d["end_tick"] - d["begin_tick"]) * 1000000) > 32000000
+        or q["floor_pwm"] is None
+    ):
+        return f"PWM floor: UNKNOWN ({obs.status})\nObserved: {stamp}\nNo current qualified floor."
+    floor, upper = q["floor_pwm"], q["upper_pwm"]
+    state = "MAXIMUM" if floor == upper else "Elevated" if floor > 25 else "Baseline range"
+    return (
+        f"PWM floor: {floor} / {upper} — {state}\n"
+        f"Output PWM: {q['output_pwm']}\n"
+        f"Target / EC RPM: {q['target_rpm']} / {q['processed_rpm']}\n"
+        f"Observed: {stamp}\nQuality: {q['quality']}\n"
+        "One-shot measurement; not a continuously updated value."
+    )
+
+
 class PawnPort:
-    def __init__(self, module):
+    def __init__(self, module, wait_ms=0):
+        self.wait_ms = validate_wait_ms(wait_ms)
         self.module = module
         self.k = c.WinDLL("kernel32", use_last_error=True)
         self.m = self.h = None
@@ -113,7 +142,7 @@ class PawnPort:
         self.m = self.openmutex(0x00100001, False, r"Global\Access_EC")
         if not self.m:
             raise c.WinError(c.get_last_error())
-        result = self.wait(self.m, 0)
+        result = self.wait(self.m, self.wait_ms)
         if result != 0:
             if result == 0x80:
                 self.owned = True
@@ -184,20 +213,14 @@ class PawnPort:
         return struct.unpack("<q", self.execute("ioctl_pio_read", 0x1600, n=8))[0] & 255
 
 
-def main():
-    import argparse
-
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--sample", action="store_true")
-    args = p.parse_args()
-    if not args.sample:
-        p.error("one explicit sample required; no automatic sampling")
+def sample_once(wait_ms=0):
+    wait_ms = validate_wait_ms(wait_ms)
     root, module = preflight()
     marker = root / "r17-row-attempt.lock"
     # Crash or uncertain hardware state is a permanent stop, not a retry signal.
     with marker.open("x", encoding="ascii") as f:
         f.write(str(time.time_ns()))
-    port = PawnPort(module)
+    port = PawnPort(module, wait_ms)
     observer = Observer()
     begin_tick = port.now()
     begin_ns = time.time_ns()
@@ -209,6 +232,30 @@ def main():
     if observer.inhibited or obs.status in ("restore_unverified", "transport_uncertain"):
         raise RuntimeError("diagnostic inhibited; inspect state, no retry")
     marker.unlink()
+    return record
+
+
+def main():
+    import argparse
+
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--sample", action="store_true")
+    p.add_argument("--wait-ms", type=int, choices=(0, 1000, 3000), default=0)
+    p.add_argument("--show", action="store_true", help="show the result in a Windows dialog")
+    args = p.parse_args()
+    if not args.sample:
+        p.error("one explicit sample required; no automatic sampling")
+    try:
+        record = sample_once(args.wait_ms)
+        message = format_floor_record(record.read_bytes())
+    except Exception as exc:
+        if not args.show:
+            raise
+        message = f"PWM floor: UNKNOWN\n{type(exc).__name__}: {exc}\nNo automatic retry."
+    if args.show:
+        c.windll.user32.MessageBoxW(None, message, "Theseus — PWM floor", 0x40000)
+    else:
+        print(message, flush=True)
 
 
 if __name__ == "__main__":
