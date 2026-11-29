@@ -53,6 +53,32 @@ def project_config(text: str) -> str:
             '  file_watch {\n    min_poll_frequency = "30s"\n'
             '    max_poll_frequency = "30s"\n  }',
         )
+    # Metered profile: preserve hardware and application cadence; slow only
+    # host housekeeping, self and connectivity probes.
+    for job in ("host", "alloy_self", "probes"):
+        pattern = rf'(?ms)^prometheus\.scrape "{job}" \{{.*?^\}}'
+        blocks = re.findall(pattern, text)
+        if len(blocks) != 1:
+            raise ValueError(f"expected one scrape block: {job}")
+        text = replace_exact(text, blocks[0], replace_exact(
+            blocks[0], 'scrape_interval = "30s"', 'scrape_interval = "60s"'))
+    text = replace_exact(
+        text, 'alloy_component_graph_connection|prometheus_remote_storage_.*',
+        'alloy_component_graph_connection|prometheus_remote_storage_.*|'
+        'alloy_fanout_mapping_store_.*|prometheus_fanout_latency_.*|'
+        'prometheus_forwarded_samples_total|net_conntrack_dialer_.*',
+    )
+    text = replace_exact(
+        text, 'prometheus_remote_storage_(bytes_total|samples_retried_total)',
+        'prometheus_remote_storage_(bytes_total|metadata_bytes_total|samples_retried_total)|'
+        'loki_write_request_size_bytes_sum|loki_write_request_size_bytes_count',
+    )
+    # These Loki counters use transport_accounting exclusively to avoid two
+    # identical streams entering the same remote_write receiver.
+    text = replace_exact(
+        text, 'alloy_component_graph_connection|prometheus_remote_storage_.*|',
+        'loki_write_request_size_bytes_(sum|count)|alloy_component_graph_connection|prometheus_remote_storage_.*|',
+    )
     # Loki rejects Docker timestamps older than 168h. Keep raw logs locally.
     text = replace_exact(
         text, 'loki.process "container_logs" {',

@@ -75,3 +75,16 @@ def test_main_compose_preserves_cutover_volume_and_restart():
     assert data['services']['alloy']['profiles'] == ['cutover']
     assert data['services']['alloy']['restart'] == 'unless-stopped'
     assert data['volumes']['state'] == {'name': 'theseus-alloy-linux-state', 'external': True}
+
+
+def test_metered_projection_keeps_fast_hardware_and_reduces_housekeeping():
+    import re
+
+    result = project_config(TEMPLATE.read_text(encoding='utf-8'))
+    for job, seconds in {'host': 60, 'alloy_self': 60, 'probes': 60,
+                         'ohmgraphite': 30, 'hindsight_api': 30, 'honcho_api': 30}.items():
+        block = re.search(r'(?ms)^prometheus\.scrape "' + job + r'" \{.*?^\}', result)
+        assert block and f'scrape_interval = "{seconds}s"' in block.group()
+    assert 'alloy_fanout_mapping_store_.*' in result
+    assert 'loki_write_request_size_bytes_sum' in result
+    assert 'loki_write_request_size_bytes_count' in result
