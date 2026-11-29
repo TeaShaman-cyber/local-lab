@@ -73,3 +73,12 @@ def test_import_transaction_rollback_preserves_core(tmp_path):
         assert c.execute("select count(*) from acoustic_captures").fetchone()==(0,)
         assert c.execute("select v from core").fetchone()==(42,)
         c.execute("insert into core values (43)")
+
+def test_legacy_partial_final_second_is_not_lost(tmp_path):
+    p=fixture(tmp_path,1)
+    obj=json.loads(p.read_text())
+    obj["sample_count"]=719040
+    obj["band_seconds"].append(dict(second=14,median_dbfs=[-40,-50,-60,-70]))
+    p.write_text(json.dumps(obj))
+    _, rows=a.parse(p,1)
+    assert rows[-1][2]==14

@@ -55,7 +55,7 @@ def parse(path, version):
             sec,levels,tones=s["second"],s["median_dbfs"],[]
         else:
             sec,levels,tones=s
-        sec=integer(sec,0,count//rate-1)
+        sec=integer(sec,0,(count-1)//rate if version==1 else count//rate-1)
         if sec<=prev or (version==2 and sec!=prev+1):
             raise ValueError("seconds not ordered/contiguous")
         prev=sec
