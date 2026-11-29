@@ -60,3 +60,10 @@ def test_positions_reject_unknown_path():
 """
     with pytest.raises(ValueError, match="outside"):
         migrate_file_positions(source, "hermes_logs")
+
+
+def test_docker_retention_guard_is_scoped():
+    result = project_config(TEMPLATE.read_text(encoding='utf-8'))
+    guard = '  stage.drop {\n    older_than = "167h"\n    drop_counter_reason = "docker_outside_loki_window"\n  }'
+    assert result.count(guard) == 1
+    assert 'loki.process "container_logs" {\n' + guard in result

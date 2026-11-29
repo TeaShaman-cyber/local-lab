@@ -53,6 +53,13 @@ def project_config(text: str) -> str:
             '  file_watch {\n    min_poll_frequency = "30s"\n'
             '    max_poll_frequency = "30s"\n  }',
         )
+    # Loki rejects Docker timestamps older than 168h. Keep raw logs locally.
+    text = replace_exact(
+        text, 'loki.process "container_logs" {',
+        'loki.process "container_logs" {\n'
+        '  stage.drop {\n    older_than = "167h"\n'
+        '    drop_counter_reason = "docker_outside_loki_window"\n  }',
+    )
     # Keep filename labels on the existing streams even though the reader sees
     # Linux paths. Snapshot's existing process stage already drops filename.
     for stream in ("hermes_logs", "tpfan_archive"):
