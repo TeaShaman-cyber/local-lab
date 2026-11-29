@@ -386,6 +386,7 @@ def test_sample_once_with_pythonw_stdout_none_still_releases_marker(tmp_path, mo
 
 def test_integrated_identity_is_relative_to_startup():
     import hashlib
+
     import duckdb
     from hardware_warehouse import init
     from r17_row_events import import_tpfan_rows
@@ -424,7 +425,7 @@ def test_integrated_inhibited_success_retains_raw_but_not_floor():
 ])
 def test_integrated_import_rolls_back_after_late_rejection(tmp_path, kind, message):
     import duckdb
-    from hardware_warehouse import init, import_polls
+    from hardware_warehouse import import_polls, init
 
     start = b"[28.11.2026 17:35:56] Port backend: PawnIO test\n"
     bad = start if kind == "duplicate_start" else b"[28.11.2026 17:35:57] EcPair r17 v1 broken\n"
