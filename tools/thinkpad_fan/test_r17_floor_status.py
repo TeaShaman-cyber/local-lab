@@ -56,3 +56,18 @@ def test_mutex_timeout_never_opens_driver():
     assert port.acquire() is False
     assert observed == [(123, 3000)]
     assert port.m is None
+
+
+def test_ui_receipt_is_numeric_and_boot_scoped():
+    from r17_row_windows import ui_record, SOURCE_ID
+
+    data = encode(Observation('complete', STATE, STATE, ROW, ROW),
+                  1000, 1406, 1000000000, 1406000000, SOURCE_ID)
+    assert ui_record(data) == 'R17F1 500 500 1000 1000\n'
+
+
+def test_ui_receipt_rejects_unqualified_or_foreign_record():
+    from r17_row_windows import ui_record
+
+    assert ui_record(raw(Observation('complete', STATE, STATE, ROW, ROW))) == 'R17F1 unknown\n'
+    assert ui_record(raw(Observation('lock_unavailable'))) == 'R17F1 unknown\n'

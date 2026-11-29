@@ -7,6 +7,8 @@ fan command, firmware change, layout fallback or automatic retry.
 import ctypes as c
 import datetime as dt
 import hashlib
+import os
+import tempfile
 import struct
 import time
 from ctypes import wintypes as w
@@ -19,6 +21,7 @@ from r17_row_transport import StrictTransport
 MODULE = Path("E:/tpfan-qa/f4212a7-full-poll/LpcThinkpadEC.bin")
 MODULE_SHA = "54bbf7f10d3511abfff167597485926ddf1587045f6ae849671cfaa85f97a1db"
 SOURCE_ID = "R17ET45W-row56-PawnIO-strict-v1"
+UI_STATUS = Path("D:/theseus-hardware/r17-floor-ui.txt")
 
 
 def preflight():
@@ -81,6 +84,31 @@ def validate_wait_ms(ms):
     if type(ms) is not int or ms not in (0, 1000, 3000):
         raise ValueError("unsupported mutex admission wait")
     return ms
+
+
+def ui_record(raw):
+    d, obs = decode(raw)
+    q = qualify(obs)
+    if (
+        d["source"] != SOURCE_ID
+        or d["end_tick"] - d["begin_tick"] > 2000
+        or abs(d["end_ns"] - d["begin_ns"] - (d["end_tick"] - d["begin_tick"]) * 1000000) > 32000000
+        or q["floor_pwm"] is None
+    ):
+        return "R17F1 unknown\n"
+    return f"R17F1 {q['floor_pwm']} {q['upper_pwm']} {d['begin_tick']} {d['begin_ns'] // 1000000}\n"
+
+
+def publish_ui(text):
+    # Bounded, atomic projection of a qualified receipt. Not a control input.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", newline="\n",
+                                     dir=UI_STATUS.parent, delete=False) as tmp:
+        name = tmp.name
+        tmp.write(text)
+    try:
+        os.replace(name, UI_STATUS)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
 def format_floor_record(raw):
@@ -241,13 +269,21 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--sample", action="store_true")
     p.add_argument("--wait-ms", type=int, choices=(0, 1000, 3000), default=0)
-    p.add_argument("--show", action="store_true", help="show the result in a Windows dialog")
+    display = p.add_mutually_exclusive_group()
+    display.add_argument("--show", action="store_true", help="show the result in a Windows dialog")
+    display.add_argument("--ui-status", action="store_true", help="publish local TPFan display receipt")
     args = p.parse_args()
     if not args.sample:
         p.error("one explicit sample required; no automatic sampling")
+    if args.ui_status:
+        publish_ui("R17F1 unknown\n")
     try:
         record = sample_once(args.wait_ms)
-        message = format_floor_record(record.read_bytes())
+        raw = record.read_bytes()
+        if args.ui_status:
+            publish_ui(ui_record(raw))
+            return
+        message = format_floor_record(raw)
     except Exception as exc:
         if not args.show:
             raise
