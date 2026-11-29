@@ -162,3 +162,50 @@ def test_ucsi_error_provider_and_persistent_channel():
     name="Microsoft-Windows-USB-UCMUCSICX"
     assert [row for row in rows if row[0]==name]==[[name,"0x8000000000000001","2"]]
     assert CHANNELS[name+"/Operational"]==()
+
+
+def test_split_poll_runs_admits_only_marked_sequence_one():
+    import pytest
+    from hardware_warehouse import FIELDS, split_poll_runs
+
+    def poll(seq, tick):
+        values = dict.fromkeys(FIELDS, 0)
+        values.update(seq=seq, now=tick)
+        return b"[date] EcPair full " + ",".join(str(values[k]) for k in FIELDS).encode() + b"\n"
+
+    marker = b"[date] Port backend: PawnIO test\n"
+    old = poll(1, 100) + poll(3, 300)
+    new = marker + poll(1, 400) + poll(2, 500)
+    assert list(split_poll_runs(old + new)) == [old, new]
+    for raw in (old + poll(1, 400), old + marker + poll(2, 400),
+                old + marker + poll(4, 100), old + marker + poll(4, 400) + poll(1, 500)):
+        with pytest.raises(ValueError, match="unmarked sequence reset/duplicate"):
+            list(split_poll_runs(raw))
+
+
+def test_split_poll_runs_preserves_pending_and_partial_log_bytes():
+    from hardware_warehouse import FIELDS, split_poll_runs
+
+    def poll(seq, tick):
+        values = dict.fromkeys(FIELDS, 0)
+        values.update(seq=seq, now=tick)
+        return b"[date] EcPair full " + ",".join(str(values[k]) for k in FIELDS).encode() + b"\r\n"
+
+    marker = b"[date] Port backend: PawnIO test\r\n"
+    newer = b"[later] Port backend: PawnIO test\r\n"
+    old = poll(1, 100) + poll(2, 200)
+    assert list(split_poll_runs(old + marker + poll(1, 50)[:-1])) == [old]
+    assert list(split_poll_runs(old + marker + newer + poll(1, 50))) == [old + marker, newer + poll(1, 50)]
+    assert list(split_poll_runs(marker + poll(1, 50)[:-1])) == [marker + poll(1, 50)[:-1]]
+    assert list(split_poll_runs(old + b"partial")) == [old + b"partial"]
+    assert list(split_poll_runs(b"")) == [b""]
+
+
+def test_split_poll_runs_rejects_invalid_full_poll():
+    import pytest
+    from hardware_warehouse import split_poll_runs
+
+    with pytest.raises(ValueError, match="malformed full poll"):
+        list(split_poll_runs(b"[date] EcPair full bad\n"))
+    with pytest.raises(ValueError, match="invalid poll sequence"):
+        list(split_poll_runs(b"[date] EcPair full " + b",".join([b"0"] * 31) + b"\n"))
