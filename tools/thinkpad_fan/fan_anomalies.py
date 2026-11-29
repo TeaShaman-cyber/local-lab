@@ -22,12 +22,36 @@ WHERE false
 """
 
 
+POWER = """
+CREATE OR REPLACE TEMP VIEW fan_episode_power AS
+SELECT e.*, count(p.start_ns) AS power_samples,
+    min(p.pl1_w) AS min_pl1_w,max(p.pl1_w) AS max_pl1_w,
+    min(p.pl2_w) AS min_pl2_w,max(p.pl2_w) AS max_pl2_w,
+    bool_or(p.pl1_active) AS any_pl1,bool_or(p.pl2_active) AS any_pl2,
+    bool_or(p.thermal_active) AS any_thermal,bool_or(p.prochot_active) AS any_prochot
+FROM fan_rpm_episodes e LEFT JOIN cpu_limit_samples p
+    ON p.start_ns<=e.last_ns AND p.end_ns>=e.first_ns
+GROUP BY ALL
+"""
+NO_POWER = """
+CREATE OR REPLACE TEMP VIEW fan_episode_power AS
+SELECT e.*,0::BIGINT power_samples,NULL::DOUBLE min_pl1_w,NULL::DOUBLE max_pl1_w,
+    NULL::DOUBLE min_pl2_w,NULL::DOUBLE max_pl2_w,NULL::BOOLEAN any_pl1,
+    NULL::BOOLEAN any_pl2,NULL::BOOLEAN any_thermal,NULL::BOOLEAN any_prochot
+FROM fan_rpm_episodes e
+"""
+
+
 def install(c):
     c.execute(Path(__file__).with_name("fan_anomalies.sql").read_text(encoding="utf-8"))
     available = c.execute(
         "select count(*) from information_schema.tables where table_name='acoustic_seconds'"
     ).fetchone()[0]
     c.execute(ACOUSTIC if available else EMPTY)
+    power = c.execute("select count(*) from information_schema.tables where table_name='cpu_limit_samples'").fetchone()[
+        0
+    ]
+    c.execute(POWER if power else NO_POWER)
 
 
 def main():

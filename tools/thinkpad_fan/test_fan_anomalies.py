@@ -100,3 +100,25 @@ def test_optional_acoustic_and_no_match_remain_unknown(db):
     assert db.execute("select timestamp_ns,rpm_samples,matched_min_rpm from fan_acoustic_candidates").fetchall() == [
         (t, 1, 2524)
     ]
+
+
+def test_power_context_does_not_treat_missing_as_false(db):
+    for i in range(1, 16):
+        add(db, i, 2524)
+    add(db, 16, 1001)
+    add(db, 17, 2524)
+    add(db, 18, 4464)
+    install(db)
+    assert db.execute("select power_samples, any_prochot from fan_episode_power order by first_ns").fetchall() == [
+        (0, None),
+        (0, None),
+    ]
+    db.execute("""create table cpu_limit_samples(start_ns bigint,end_ns bigint,pl1_w double,pl2_w double,
+        pl1_active boolean,pl2_active boolean,thermal_active boolean,prochot_active boolean)""")
+    t = 1700000018000000000
+    db.execute("insert into cpu_limit_samples values (?,?,51,51,true,false,false,false)", [t - 100, t + 100])
+    install(db)
+    assert db.execute("select power_samples,any_prochot from fan_episode_power order by first_ns").fetchall() == [
+        (0, None),
+        (1, False),
+    ]
