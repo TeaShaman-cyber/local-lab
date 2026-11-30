@@ -8,13 +8,15 @@ authorization. Rollback: discard the generated directory and revert the exporter
 ## Build and verify
 
 Use an isolated Python environment and the pinned requirements. Supply the
-known SHA-256 of your input and a new private directory (parent must exist).
+known SHA-256 of your input. Run from a trusted private working directory
+containing the input file; output must be a single new directory name.
+The manifest is written last. No recursive deletion of user-supplied paths.
 
 ```sh
-python -m pip install -r tools/firmware_warehouse/requirements.txt
-python tools/firmware_warehouse/firmware_export.py INPUT NEW_OUTPUT --sha256 EXPECTED_SHA256
-python -m pip install pytest==9.2.0
-python -m pytest tools/firmware_warehouse -q
+REPO=/absolute/path/to/local-lab
+python -m pip install --require-hashes --only-binary=:all: -r "$REPO/tools/firmware_warehouse/requirements.txt"
+python "$REPO/tools/firmware_warehouse/firmware_export.py" INPUT NEW_OUTPUT --sha256 EXPECTED_SHA256
+python -m pytest "$REPO/tools/firmware_warehouse" -q
 ```
 
 The manifest pins source SHA, exporter SHA, SLEIGH spec SHA, versions,
