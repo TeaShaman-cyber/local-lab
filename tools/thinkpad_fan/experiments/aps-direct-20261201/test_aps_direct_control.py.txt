@@ -1,0 +1,56 @@
+import unittest
+from aps_direct_control import experiment, FanTransport
+
+class FakePort:
+    def __init__(self):
+        self.state = "idle"
+        self.reg = {0x2f: 128}
+        self.writes = []
+        self.fail = False
+        self.tick = 0
+    def acquire(self): return True
+    def release(self): pass
+    def now(self): return self.tick
+    def sleep(self): self.tick += 1
+    def status(self): return int(self.state == "reply")
+    def command_write(self,v):
+        assert self.state == "idle"
+        self.command=v; self.state="address"; self.writes.append(v)
+    def data_write(self,v):
+        self.writes.append(v)
+        if self.state=="address":
+            self.address=v; self.state="reply" if self.command==0x80 else "value"
+        else:
+            assert self.state=="value"
+            self.reg[self.address]=v; self.state="idle"
+    def data_read(self):
+        if self.fail: raise OSError("lost response")
+        assert self.state=="reply"
+        self.state="idle"; return self.reg[self.address]
+
+class Tests(unittest.TestCase):
+    def test_modes_only(self):
+        p=FakePort(); t=FanTransport(p)
+        self.assertTrue(t.acquire())
+        t.mode(0); self.assertEqual(p.reg[0x2f],0)
+        t.mode(128); self.assertEqual(p.reg[0x2f],128)
+        with self.assertRaises(ValueError): t.mode(7)
+        self.assertEqual(p.reg[0x2f],128)
+        t.release()
+    def test_failure_restores(self):
+        calls=[]
+        def bad(): raise RuntimeError("capture failed")
+        with self.assertRaisesRegex(RuntimeError,"capture failed"):
+            experiment(calls.append,bad)
+        self.assertEqual(calls,[0,128])
+    def test_success_restores(self):
+        calls=[]
+        self.assertEqual(experiment(calls.append,lambda:42),42)
+        self.assertEqual(calls,[0,128])
+    def test_uncertain_no_retry(self):
+        p=FakePort();t=FanTransport(p);t.acquire();p.fail=True
+        with self.assertRaises(OSError): t.read(0x2f)
+        old=p.writes[:]
+        with self.assertRaises(OSError): t.mode(0)
+        self.assertEqual(p.writes,old);t.release()
+if __name__=="__main__": unittest.main()

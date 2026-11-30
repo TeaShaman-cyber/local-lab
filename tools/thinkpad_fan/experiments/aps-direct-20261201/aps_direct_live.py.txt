@@ -1,0 +1,257 @@
+"""Bounded local experiment: ordinary fan commands only; no firmware changes."""
+import sys, pathlib, time, struct, json, hashlib, subprocess, winreg
+sys.path.insert(0,"E:/local-lab/tools/thinkpad_fan")
+from aps_direct_control import FanTransport, experiment
+from cpu_limits_windows import Reader
+from r17_row_windows import PawnPort, MODULE, MODULE_SHA
+from hardware_warehouse import ROOT, check_room
+
+ALT=ROOT/"r17-aps-alt-attempt.lock"
+APS=ROOT/"r17-aps-mailbox-attempt.lock"
+ARM=ROOT/"aps-direct-control-armed.json"
+PRIMARY=ROOT/"r17-row-attempt.lock"
+TRACE=[]
+MODULE_BYTES=None
+
+def check_platform():
+    global MODULE_BYTES
+    if b"STOPPED" not in subprocess.check_output(["sc.exe","query","TPFanControl"],timeout=5):
+        raise RuntimeError("TPFan owns control")
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r"HARDWARE\DESCRIPTION\System\BIOS") as k:
+        assert winreg.QueryValueEx(k,"SystemProductName")[0].startswith("20U2")
+        assert winreg.QueryValueEx(k,"BIOSVersion")[0].startswith("R17ET45W")
+    MODULE_BYTES=MODULE.read_bytes()
+    assert hashlib.sha256(MODULE_BYTES).hexdigest()==MODULE_SHA
+    check_room(ROOT)
+
+def save(prefix, data):
+    raw=json.dumps(data,separators=(",",":")).encode()
+    p=ROOT/(prefix+"-"+str(time.time_ns())+".json")
+    with p.open("xb") as f: f.write(raw)
+    assert p.read_bytes()==raw
+    print("RECEIPT",p.name,hashlib.sha256(raw).hexdigest(),flush=True)
+    return p
+
+def mark(p):
+    with p.open("x") as f: f.write(str(time.time_ns()))
+
+class AltPort(PawnPort):
+    def status(self):
+        return struct.unpack("<q",self.execute("ioctl_pio_read",0x161c,n=8))[0]&255
+    def command_write(self,v):
+        assert v in (0x80,0x81)
+        self.execute("ioctl_pio_write",0x161c,v)
+    def data_write(self,v):
+        assert v in (0,0x80,0x2f,0x84,0x85,0xc8,0xcb,0x81,0x56,*range(0xa0,0xaa))
+        self.execute("ioctl_pio_write",0x1618,v)
+    def data_read(self):
+        return struct.unpack("<q",self.execute("ioctl_pio_read",0x1618,n=8))[0]&255
+
+def alt(fn,wait_ms=0):
+    mark(ALT)
+    t=FanTransport(AltPort(MODULE_BYTES,wait_ms=wait_ms))
+    t.selector_pending=False
+    acquired=False; clean=False
+    try:
+        acquired=t.acquire()
+        if not acquired: raise RuntimeError("alternate mutex busy")
+        if not t.synchronized_idle(): raise RuntimeError("alternate mailbox not idle")
+        return fn(t)
+    finally:
+        clean=(not acquired or (t.certain and not t.selector_pending))
+        try: t.release()
+        except BaseException: clean=False; raise
+        finally:
+            if clean: ALT.unlink()
+
+def set_mode(value):
+    def op(t):
+        before=t.read(0x2f)
+        if value==0 and before!=128: raise RuntimeError("not starting in BIOS")
+        if value==128 and before not in (0,128): raise RuntimeError("foreign mode")
+        if before!=value: t.mode(value)
+        after=t.read(0x2f)
+        if after!=value: raise RuntimeError("mode readback failed")
+        TRACE.append(["mode",time.time_ns(),before,after])
+        print("MODE",before,after,flush=True)
+    return alt(op,1000 if value==128 else 0)
+
+def reference(expected):
+    def op(t):
+        a=t.read(0x2f);x=t.read(0x84)+256*t.read(0x85)
+        y=t.read(0x84)+256*t.read(0x85);b=t.read(0x2f)
+        assert a==b==expected and abs(x-y)<=100 and max(x,y)<=8191
+        return [a,x,y]
+    a=time.time_ns();v=alt(op)
+    return [a,time.time_ns(),v]
+
+def floor(expected):
+    def op(t):
+        before=[t.read(i) for i in (0x2f,0xc8,0xcb,0x81)]
+        if before[0]!=expected or before[1] not in (0,1) or before[2:]!=[6,0]:
+            raise RuntimeError("floor state outside admission")
+        t.selector_pending=True
+        try:
+            t.write_selector(0x56)
+            assert t.read(0x81)==0x56
+            rows=[list(struct.unpack("<5H",bytes(t.read(i) for i in range(0xa0,0xaa)))) for _ in range(2)]
+        finally:
+            if t.synchronized_idle():
+                t.begin_restore()
+                v=t.read(0x81)
+                if v==0x56: t.write_selector(0)
+                if t.read(0x81)==0: t.selector_pending=False
+            if t.selector_pending: raise RuntimeError("selector restoration unverified")
+        after=[t.read(i) for i in (0x2f,0xc8,0xcb,0x81)]
+        assert before==after and rows[0][3:]==rows[1][3:] and 0<=rows[0][4]<=rows[0][3]<=500 and rows[0][3]>0
+        return dict(before=before,after=after,rows=rows)
+    a=time.time_ns();v=alt(op);v["begin_ns"]=a;v["end_ns"]=time.time_ns()
+    print("FLOOR",expected,v["rows"],flush=True)
+    return v
+
+def temp(r,minimum=30):
+    s=r.sample();d=[s["package"][3]]+[c[2] for c in s["cores"]]
+    margin=min((x>>16)&127 for x in d)
+    TRACE.append(["temp",time.time_ns(),margin])
+    if not all(x&(1<<31) for x in d) or margin<minimum:
+        raise RuntimeError("thermal admission failed "+str(margin))
+    return margin
+
+def packet():
+    mark(APS)
+    p=PawnPort(MODULE_BYTES,wait_ms=0)
+    uncertain=False;acquired=False
+    a=time.perf_counter_ns()
+    def rd(i):
+        assert i in (0,1) or 16<=i<=46
+        p.execute("ioctl_pio_write",0x1610,i)
+        return struct.unpack("<q",p.execute("ioctl_pio_read",0x1611,n=8))[0]&255
+    def wr(i,v):
+        assert (i,v) in ((1,255),(0,25),(1,0))
+        p.execute("ioctl_pio_write",0x1610,i)
+        p.execute("ioctl_pio_write",0x1611,v)
+    try:
+        acquired=p.acquire()
+        if not acquired: raise RuntimeError("APS mutex busy")
+        if (rd(0),rd(1))!=(0,0): raise RuntimeError("APS not free")
+        uncertain=True;wr(1,255)
+        assert (rd(0),rd(1))==(0,255)
+        wr(0,25);deadline=time.monotonic()+.1
+        while True:
+            s,k=rd(0),rd(1)
+            if (s,k)==(0,25): break
+            if s not in (0,25) or k not in (255,25) or time.monotonic()>deadline:
+                raise RuntimeError("APS ack missing/foreign")
+            time.sleep(.001)
+        data=bytes(rd(i) for i in range(16,47))
+        if (rd(0),rd(1))!=(0,25) or data[0]>4 or data[29]>22:
+            raise RuntimeError("invalid APS reply")
+        wr(1,0)
+        if (rd(0),rd(1))!=(0,0): raise RuntimeError("APS release failed")
+        uncertain=False
+        return dict(t0=a,t1=time.perf_counter_ns(),count=data[0],remaining=data[29],flags=data[30],xyz=[struct.unpack_from("<hhhB",data,1+7*i) for i in range(data[0])])
+    finally:
+        try: p.release()
+        except BaseException: uncertain=True;raise
+        finally:
+            if not uncertain: APS.unlink()
+
+def burst(r,expected,seconds=1.2,limit=None):
+    out=dict(mode=expected,begin_ns=time.time_ns(),anchor=time.perf_counter_ns(),packets=[],first=None,error=None)
+    try:
+        temp(r);out["before"]=reference(expected)
+        for _ in range(8):
+            z=packet();out["packets"].append(z)
+            if z["flags"]!=128: raise RuntimeError("APS event flags changed")
+            if z["remaining"]==0:break
+        else: raise RuntimeError("backlog did not clear")
+        out["first"]=len(out["packets"]);start=time.monotonic();nxt=start
+        stop=min(start+seconds,limit) if limit else start+seconds
+        while time.monotonic()<stop:
+            if len(out["packets"])%20==0:temp(r)
+            z=packet();out["packets"].append(z)
+            if z["flags"]!=128:raise RuntimeError("APS event flags changed")
+            if z["remaining"]>4:break
+            nxt+=.015;time.sleep(max(0,nxt-time.monotonic()))
+        out["after"]=reference(expected);temp(r)
+    except Exception as e:out["error"]=repr(e)
+    finally:out["end_ns"]=time.time_ns()
+    print("BURST",expected,len(out["packets"]),sum(z["count"] for z in out["packets"]),out["error"],flush=True)
+    return out
+
+def watchdog(token):
+    check_platform()
+    a=json.loads(ARM.read_text())
+    assert a["token"]==token
+    deadline=a["deadline"]
+    while time.monotonic()<deadline:
+        if not ARM.exists():return
+        time.sleep(.1)
+    if not ARM.exists():return
+    # A separate local process restores only after a fully completed transaction.
+    # An ambiguous transport is never retried.
+    for _ in range(10):
+        if not ARM.exists():return
+        if not ALT.exists():break
+        time.sleep(.1)
+    result={"token":token,"restored":False,"error":None}
+    try:
+        if ALT.exists():raise RuntimeError("alternate transaction uncertain; cannot retry")
+        set_mode(128)
+        result["restored"]=True
+    except Exception as e:result["error"]=repr(e)
+    save("aps-direct-watchdog",result)
+
+def main():
+    check_platform()
+    old=PRIMARY.read_bytes()
+    assert not any(p.exists() for p in (ALT,APS,ARM))
+    result={"begin_ns":time.time_ns(),"trace":TRACE,"error":None,"restored":False}
+    try:
+        with Reader() as r:
+            temp(r,35)
+            result["baseline_floor"]=floor(128)
+            result["baseline"]=burst(r,128)
+            if result["baseline"]["error"]:raise RuntimeError(result["baseline"]["error"])
+            temp(r,35)
+            token=str(time.time_ns())
+            with ARM.open("x") as f:json.dump({"token":token,"deadline":time.monotonic()+12},f)
+            guard=subprocess.Popen([sys.executable,__file__,"--watchdog",token],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            started=time.monotonic()
+            def capture():
+                z=time.monotonic()
+                def wait_until(t):
+                    while time.monotonic()<t:temp(r);time.sleep(.12)
+                wait_until(z+2)
+                result["zero_floor"]=floor(0)
+                result["zero_early"]=burst(r,0,1.2,started+9.5)
+                if result["zero_early"]["error"]:raise RuntimeError(result["zero_early"]["error"])
+                wait_until(min(z+7.5,started+8.5))
+                result["zero_late"]=burst(r,0,1.1,started+10)
+                if result["zero_late"]["error"]:raise RuntimeError(result["zero_late"]["error"])
+            try:
+                experiment(set_mode,capture)
+                result["restored"]=True
+            finally:
+                # Readback, not a second restore request.
+                if not ALT.exists():
+                    try:
+                        result["restored"]=reference(128)[2][0]==128
+                    except Exception:pass
+                if result["restored"]:ARM.unlink()
+            if result["restored"]:
+                guard.wait(timeout=3)
+                temp(r)
+                result["after_floor"]=floor(128)
+                result["after"]=burst(r,128)
+    except Exception as e:result["error"]=repr(e);print("STOP",repr(e),flush=True)
+    finally:
+        result["end_ns"]=time.time_ns()
+        result["primary_preserved"]=PRIMARY.read_bytes()==old
+        result["markers"]={p.name:p.exists() for p in (ALT,APS,ARM)}
+        save("aps-direct-experiment",result)
+        print("FINAL",result["restored"],result["error"],result["markers"],flush=True)
+if __name__=="__main__":
+    if len(sys.argv)==3 and sys.argv[1]=="--watchdog":watchdog(sys.argv[2])
+    elif sys.argv[1:]==["--run"]:main()
+    else:raise SystemExit("use explicit --run")

@@ -308,3 +308,11 @@ arrival time is not capture time; use `started_ns`/`ended_ns` and deduplicate by
 platform/SHA. E490 has no verified live Alloy route; keep its spool local until
 an authorized transport is validated. Rollback: disable only the spool job and
 remove the separate source; preserve files and existing warehouse/Tpfan.
+
+### R17 APS direct-control research archive (#289)
+
+The exact historical Windows experiment and original offline replay sources
+are preserved in [experiments/aps-direct-20261201](experiments/aps-direct-20261201/README.md).
+This is a non-executable research archive, not a new collector or an
+operational fan-control implementation. The standard test gate verifies
+the source hashes and reconstructs the original fake-port tests offline.
