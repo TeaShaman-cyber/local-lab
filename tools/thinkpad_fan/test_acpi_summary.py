@@ -63,3 +63,26 @@ def test_unknown_version_bad_name_and_foreign_provider_are_not_interpreted(db):
 def test_capture_limit_is_bounded(db, value):
     with pytest.raises(ValueError):
         summarize(db, value)
+
+
+def test_cli_reads_existing_database_without_changing_it(tmp_path, monkeypatch, capsys):
+    import sys
+
+    from acpi_summary import main
+
+    path = tmp_path / "hardware.duckdb"
+    with duckdb.connect(str(path)) as c:
+        init(c)
+        c.execute("insert into capture_batches values ('trace',100,200,0,0,'narrow')")
+        event(c, "trace", 1, 2, {"GpeRegister": 9, "UnexpectedEventMap": 4})
+    before = path.read_bytes()
+    monkeypatch.setattr(sys, "argv", ["acpi_summary.py", str(path), "--limit", "1"])
+    main()
+    report = json.loads(capsys.readouterr().out)
+    assert report["captures"][0]["unexpected_gpe"] == [{"register": 9, "mask": 4, "records": 1}]
+    assert path.read_bytes() == before
+
+
+def test_empty_database_has_no_capture(db):
+    db.execute("delete from capture_batches")
+    assert summarize(db) == {"schema": 1, "captures": []}
