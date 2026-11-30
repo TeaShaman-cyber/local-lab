@@ -1,0 +1,2 @@
+pypcode==3.3.0
+duckdb==1.5.5
