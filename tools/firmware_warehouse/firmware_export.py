@@ -61,8 +61,9 @@ def decode(firmware):
         ins = {"pc": pc, "status": "DECODE_ERROR", "length": None,
                "bytes_hex": None, "mnemonic": None, "body": None}
         ops, edges = [], []
+        window = firmware[pc:pc + 6]
         try:
-            instructions = ctx.disassemble(firmware, base_address=pc, offset=pc, max_instructions=1).instructions
+            instructions = ctx.disassemble(window, base_address=pc, offset=0, max_instructions=1).instructions
             if not instructions:
                 yield ins, ops, edges
                 continue
@@ -75,7 +76,7 @@ def decode(firmware):
                 continue
             ins.update(length=d.length, bytes_hex=firmware[pc:pc+d.length].hex(),
                        mnemonic=d.mnem, body=d.body, status="DECODED")
-            raw = ctx.translate(firmware, base_address=pc, offset=pc, max_instructions=1).ops
+            raw = ctx.translate(window, base_address=pc, offset=0, max_instructions=1).ops
             mark = raw[0]
             if (mark.opcode.name != "IMARK" or len(mark.inputs) != 1
                     or mark.inputs[0].offset != pc or mark.inputs[0].size != d.length):

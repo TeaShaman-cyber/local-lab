@@ -121,3 +121,29 @@ def test_read_firmware_from_private_workspace(tmp_path):
 
     (tmp_path / "input.bin").write_bytes(b"synthetic")
     assert read_firmware(tmp_path, "input.bin") == b"synthetic"
+
+
+def test_nonzero_candidate_address_uses_only_its_window(monkeypatch):
+    import firmware_export
+    import pypcode
+
+    real = pypcode.Context
+    calls = []
+
+    class RecordingContext:
+        def __init__(self, language):
+            self.ctx = real(language)
+
+        def disassemble(self, data, **kwargs):
+            calls.append((len(data), kwargs["base_address"], kwargs.get("offset", 0)))
+            return self.ctx.disassemble(data, **kwargs)
+
+        def translate(self, data, **kwargs):
+            calls.append((len(data), kwargs["base_address"], kwargs.get("offset", 0)))
+            return self.ctx.translate(data, **kwargs)
+
+    monkeypatch.setattr(firmware_export.pypcode, "Context", RecordingContext)
+    list(decode(bytes(12)))
+    assert calls
+    assert all(n <= 6 and offset == 0 for n, pc, offset in calls)
+    assert any(pc == 4 for n, pc, offset in calls)
