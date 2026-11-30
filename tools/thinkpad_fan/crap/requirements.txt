@@ -4,3 +4,4 @@ tree-sitter-language-pack==1.28.0
 pytest==9.2.0
 duckdb==1.5.5
 pyarrow==26.0.1
+numpy==2.3.5

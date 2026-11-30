@@ -13,7 +13,22 @@ CAP = 128 * 1024**2
 BANDS = (25, 1000, 4000, 8000, 12000, 16000)
 
 
-def features(data, rate, first, *, cover_tail=False):
+def low_peaks(block, rate, window):
+    """One-second spectral candidates, not an estimate of rotor speed."""
+    power = np.abs(np.fft.rfft(block * window)) ** 2 / rate**2
+    db = 10 * np.log10(np.maximum(power, 1e-18))
+    peaks = []
+    for k in range(15, 1000):  # one second => 1 Hz/bin
+        if power[k] < 1e-14 or not power[k - 1] < power[k] > power[k + 1]:
+            continue
+        side = np.r_[db[k - 8 : k - 2], db[k + 3 : k + 9]]
+        prominence = float(db[k] - np.median(side))
+        if prominence >= 8:
+            peaks.append([float(k), round(float(db[k]), 1), round(prominence, 1)])
+    return sorted(peaks, key=lambda p: (-p[1], p[0]))[:8]
+
+
+def features(data, rate, first, *, cover_tail=False, rotor_peaks=False):
     x = np.asarray(data, dtype=np.float64)
     if x.ndim != 1 or not 32000 <= rate <= 192000 or not np.isfinite(x).all() or not rate <= len(x) <= 30 * rate:
         raise ValueError("invalid capture")
@@ -24,6 +39,7 @@ def features(data, rate, first, *, cover_tail=False):
 
     starts = window_starts(rate, n, n // 2) if cover_tail else range(0, rate - n + 1, n // 2)
     rows = []
+    low_window = np.hanning(rate) if rotor_peaks else None
     for sec in range(len(x) // rate):
         block = x[sec * rate : (sec + 1) * rate]
         spec = np.array([np.abs(np.fft.rfft(block[i : i + n] * win)) ** 2 / n**2 for i in starts])
@@ -40,9 +56,11 @@ def features(data, rate, first, *, cover_tail=False):
             side = np.r_[power[j, max(1, k - 12) : k - 3], power[j, k + 4 : k + 13]]
             prom = 10 * np.log10(power[j, k] / max(1e-18, float(np.median(side))))
             tones.append([round(float(hz[k]), 1), round(float(10 * np.log10(power[j, k])), 1), round(float(prom), 1)])
+        if rotor_peaks:
+            tones.extend(low_peaks(block, rate, low_window))
         rows.append([sec, energies, tones])
     return {
-        "schema": 2,
+        "schema": 3 if rotor_peaks else 2,
         "first_utc_ns": first,
         "sample_rate": rate,
         "sample_count": len(x),

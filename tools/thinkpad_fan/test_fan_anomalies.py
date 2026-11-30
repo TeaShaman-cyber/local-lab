@@ -88,7 +88,7 @@ def test_optional_acoustic_and_no_match_remain_unknown(db):
         add(db, i, 2524)
     t = 1700000015000000000
     db.execute(
-        "insert into acoustic_seconds values (2,?,0,?,[-60,-81,-65,-64,-82],[[5000,-80,20],[9574,-75,25],[14000,-90,8]])",
+        "insert into acoustic_seconds values (3,?,0,?,[-60,-81,-65,-64,-82],[[5000,-80,20],[9574,-75,25],[14000,-90,8],[42,-65,15]])",
         [t, t],
     )
     db.execute("insert into acoustic_seconds values (1,?,0,?,[-40,-40,-40,-40],[])", [t, t])

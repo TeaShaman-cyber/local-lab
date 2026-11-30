@@ -9,6 +9,7 @@ MAX_RECORD = 65536
 MAX_NEW = 512
 SOURCES = ((1, "acoustic-periodic/records"), (2, "acoustic-high-duty"))
 EDGES = {1: [25, 300, 1000, 3500, 8000], 2: [25, 1000, 4000, 8000, 12000, 16000]}
+EDGES[3] = EDGES[2]
 NS = 1000000000
 
 
@@ -50,13 +51,18 @@ def second_fields(s, version, count, rate):
 
 
 def normalize_second(levels, tones, edges, version):
-    if len(levels) != len(edges) - 1 or len(tones) != (0 if version == 1 else 3):
+    if len(levels) != len(edges) - 1 or not (
+        3 <= len(tones) <= 11 if version == 3 else len(tones) == (0 if version == 1 else 3)
+    ):
         raise ValueError("invalid band/peak count")
     levels = [number(x, -400, 100) for x in levels]
+    low = tones[3:]
     tones = [
         [number(f, lo, hi), number(db, -400, 100), number(pr, -400, 400)]
-        for (f, db, pr), (lo, hi) in zip(tones, [(4000, 8000), (8000, 12000), (12000, 16000)], strict=version == 2)
+        for (f, db, pr), (lo, hi) in zip(tones[:3], [(4000, 8000), (8000, 12000), (12000, 16000)], strict=version != 1)
     ]
+    if version == 3:
+        tones.extend([number(f, 15, 999), number(db, -140, 100), number(pr, 8, 400)] for f, db, pr in low)
     return levels, tones
 
 
@@ -68,12 +74,12 @@ def parse_seconds(v, version, t, rate, count, edges):
         raise ValueError("invalid seconds")
     for s in seconds:
         sec, levels, tones = second_fields(s, version, count, rate)
-        if sec <= prev or (version == 2 and sec != prev + 1):
+        if sec <= prev or (version != 1 and sec != prev + 1):
             raise ValueError("seconds not ordered/contiguous")
         prev = sec
         levels, tones = normalize_second(levels, tones, edges, version)
         rows.append((version, t, sec, t + sec * NS, levels, tones))
-    if not rows or (version == 2 and len(rows) != count // rate):
+    if not rows or (version != 1 and len(rows) != count // rate):
         raise ValueError("incomplete seconds")
     return rows
 
@@ -84,6 +90,8 @@ def parse(path, version):
     if len(raw) > MAX_RECORD:
         raise ValueError("summary exceeds bound")
     v = json.loads(raw)
+    if version == 2 and isinstance(v, dict) and v.get("schema") == 3:
+        version = 3
     common = {"schema", "first_utc_ns", "sample_rate", "sample_count", "clock", "capture_quality"}
     allowed = common | (
         {"stable_peaks", "impulses", "band_edges_hz", "band_seconds"}
@@ -100,7 +108,7 @@ def parse(path, version):
     edges = EDGES[version]
     if v.get("band_edges_hz" if version == 1 else "bands_hz") != edges:
         raise ValueError("unexpected bands")
-    gap = v.get("gap_ns") if version == 2 else None
+    gap = v.get("gap_ns") if version != 1 else None
     if gap is not None:
         integer(gap, -(2**63), 2**63 - 1)
     peaks = parse_peaks(v, version)
@@ -134,7 +142,7 @@ def import_optional(c, root):
         return 0, 0
     init(c)
     known = {
-        (v, t): (sha, n, m)
+        (1 if v == 1 else 2, t): (sha, n, m)
         for v, t, sha, n, m in c.execute(
             "select schema_version,first_utc_ns,sha256,source_bytes,source_mtime_ns from acoustic_captures"
         ).fetchall()
