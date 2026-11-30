@@ -99,3 +99,117 @@ def test_acpi_activity_keeps_raw_fields_and_unknown_versions():
             (23,0,r"\_GPE._L6F",None,None,60,None,None),
             (7,1,None,None,None,None,None,None),
         ]
+
+
+
+def test_e490_success_imports_real_db_and_retains_profile(tmp_path, monkeypatch):
+    import sys
+
+    import e490_warehouse as e
+
+    warehouse=tmp_path/"warehouse"
+    segment=warehouse/"acpi-etl"/"segment-1"
+    monkeypatch.setattr(h, "main", lambda *a, **kw: None)
+    monkeypatch.setattr(h, "check_room", lambda root: None)
+    def capture(root, seconds, *, acpi_only):
+        assert (root,seconds,acpi_only) == (warehouse,30,True)
+        segment.mkdir(parents=True)
+        (segment/"hardware.etl").write_bytes(b"synthetic ETL")
+        (segment/"anchors.json").write_text(json.dumps([
+            {"tick_before": 100, "tick_after": 102, "unix_ns": 1000000000},
+            {"tick_before": 200, "tick_after": 202, "unix_ns": 1100000000},
+        ]))
+        return segment
+    monkeypatch.setattr(h, "capture", capture)
+    event=dict(timestamp="1970-01-01T00:00:01.023456789Z",
+               provider_id="c514638f-7723-485b-bcfc-96565d735d4a",
+               provider_name="Microsoft-Windows-Kernel-Acpi",event_id=7,
+               version=0,task=105,opcode=0,level=4,
+               properties={"AmlMethodName":r"\_GPE._L6F","AmlMethodState":1})
+    reader=SimpleNamespace(EtlReader=lambda path: SimpleNamespace(
+        read_all=lambda: [SimpleNamespace(to_dict=lambda: event)]))
+    monkeypatch.setitem(sys.modules,"pyetwkit._core",reader)
+    assert e.run(tmp_path,30) == {"result":"OK","capture":"segment-1"}
+    e.import_segments(warehouse,[segment])
+    with h.connect(warehouse) as c:
+        assert c.execute("select count(*) from events").fetchone() == (1,)
+        assert c.execute("select mode from capture_batches").fetchone() == ("acpi-only/circular16MiB",)
+        assert c.execute("select method_name from acpi_activity").fetchone() == (r"\_GPE._L6F",)
+
+
+@pytest.mark.parametrize("outcome,exit_code", [("OK",0),("DEGRADED",1),("FAILED",None)])
+def test_e490_main_publishes_status_and_restores_streams(tmp_path, monkeypatch, outcome, exit_code):
+    import sys
+
+    import e490_warehouse as e
+
+    (tmp_path/"warehouse").mkdir()
+    monkeypatch.setattr(sys,"argv",["e490_warehouse","--root",str(tmp_path)])
+    original=(sys.stdout,sys.stderr)
+    # Restore even if a regression replaces the streams with a closed file.
+    monkeypatch.setattr(sys,"stdout",original[0])
+    monkeypatch.setattr(sys,"stderr",original[1])
+    def run(root, seconds):
+        assert (root, seconds) == (tmp_path,30)
+        if outcome=="FAILED":
+            raise RuntimeError("base import failed")
+        return {"result":outcome}
+    monkeypatch.setattr(e,"run",run)
+    if outcome=="FAILED":
+        with pytest.raises(RuntimeError,match="base import failed"):
+            e.main()
+    else:
+        assert e.main()==exit_code
+    status=json.loads((tmp_path/"warehouse"/"last-run.json").read_text())
+    assert status["result"]==outcome
+    assert status["ended_ns"]>=status["started_ns"]
+    assert not (tmp_path/"warehouse"/"last-run.tmp").exists()
+    assert (sys.stdout,sys.stderr)==original
+
+
+def test_e490_rejects_invalid_duration(tmp_path, monkeypatch):
+    import sys
+
+    import e490_warehouse as e
+
+    monkeypatch.setattr(sys,"argv",["e490_warehouse","--root",str(tmp_path),"--seconds","241"])
+    with pytest.raises(SystemExit) as exc:
+        e.main()
+    assert exc.value.code==2
+
+
+def test_acpi_capture_refuses_existing_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(h,"command",lambda args: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(h,"checked",lambda args: pytest.fail("unexpected mutation"))
+    with pytest.raises(RuntimeError,match="already running"):
+        h.capture(tmp_path,30,acpi_only=True)
+    assert not list(tmp_path.iterdir())
+
+
+def test_acpi_capture_failed_stop_readback_keeps_unfinished(tmp_path, monkeypatch):
+    calls=fake_capture(tmp_path,monkeypatch)
+    replies=iter([1,0])
+    monkeypatch.setattr(h,"command",lambda args: SimpleNamespace(returncode=next(replies)))
+    with pytest.raises(RuntimeError,match="session still active"):
+        h.capture(tmp_path,30,acpi_only=True)
+    assert ["logman","stop",h.ACPI_SESSION,"-ets"] in calls
+    assert not list(tmp_path.rglob("anchors.json"))
+
+
+def test_acpi_capture_rejects_empty_file(tmp_path, monkeypatch):
+    fake_capture(tmp_path,monkeypatch)
+    checked=h.checked
+    def empty(args):
+        out=checked(args)
+        if args[1]=="start":
+            Path(args[args.index("-o")+1]).write_bytes(b"")
+        return out
+    monkeypatch.setattr(h,"checked",empty)
+    with pytest.raises(RuntimeError,match="missing or empty"):
+        h.capture(tmp_path,30,acpi_only=True)
+    assert not list(tmp_path.rglob("anchors.json"))
+
+
+def test_acpi_capture_rejects_invalid_duration(tmp_path):
+    with pytest.raises(ValueError,match="seconds"):
+        h.capture(tmp_path,0,acpi_only=True)

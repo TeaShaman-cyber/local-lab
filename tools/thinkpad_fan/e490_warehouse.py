@@ -1,7 +1,7 @@
 """E490 passive ACPI ETW collection in the existing hardware warehouse."""
 import argparse
+import contextlib
 import json
-import sys
 import time
 from pathlib import Path
 
@@ -46,8 +46,8 @@ def main():
     root = args.root/"warehouse"
     status = {"started_ns": time.time_ns(), "result": "FAILED", "mode": "acpi-etw+import"}
     try:
-        with (root/"warehouse-run.log").open("w", encoding="utf-8", buffering=1) as log:
-            sys.stdout = sys.stderr = log
+        with (root/"warehouse-run.log").open("w", encoding="utf-8", buffering=1) as log, \
+                contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             try:
                 status.update(run(args.root, args.seconds))
             except Exception as exc:
