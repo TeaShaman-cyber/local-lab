@@ -291,8 +291,8 @@ standalone report; existing collection, database and controls are unchanged.
 
 ### ACPI aggregate spool (#353)
 
-Run `acpi_spool.py DATABASE SPOOL l14 --limit 3` (or `e490`) with the existing
-warehouse venv. Read-only transaction closes before any spool write. Use one
+Run `acpi_spool.py l14 --limit 3` (or `e490`) with the existing
+warehouse venv. Fixed platform profiles select the database and spool; arbitrary paths are not CLI inputs. Read-only transaction closes before any spool write. Use one
 writer and a dedicated directory; capture SHA and platform identify each record.
 Daily UTC files are append-only, fsynced, deduplicated and bounded to 4 MiB each,
 64 MiB total, and 64 KiB per record. Conflicts, partial tails, stale writer locks

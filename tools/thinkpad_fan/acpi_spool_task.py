@@ -3,11 +3,11 @@ import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import PureWindowsPath
 
-from acpi_spool import PLATFORMS
+from acpi_spool import PLATFORMS, PROFILE_PATHS
 from hardware_task import NS, task_xml
 
 
-def spool_task_xml(sid, start, pythonw, script, database, spool, platform):
+def spool_task_xml(sid, start, pythonw, script, platform):
     if platform not in PLATFORMS:
         raise ValueError("unsupported platform")
     if not sid.startswith("S-1-"):
@@ -20,8 +20,8 @@ def spool_task_xml(sid, start, pythonw, script, database, spool, platform):
         "StartWhenAvailable": "false",
         "ExecutionTimeLimit": "PT1M",
         "Command": str(pythonw),
-        "Arguments": subprocess.list2cmdline([str(script), str(database), str(spool), platform, "--limit", "3"]),
-        "WorkingDirectory": str(PureWindowsPath(database).parent),
+        "Arguments": subprocess.list2cmdline([str(script), platform, "--limit", "3"]),
+        "WorkingDirectory": str(PureWindowsPath(PROFILE_PATHS[platform][0]).parent),
     }
     for name, value in fields.items():
         root.find(".//{"+NS+"}"+name).text = value

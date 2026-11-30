@@ -8,7 +8,11 @@ from pathlib import Path
 
 from acpi_summary import summarize
 
-PLATFORMS = ("l14", "e490")
+PROFILE_PATHS = {
+    "l14": (Path("D:/theseus-hardware/hardware.duckdb"), Path("E:/tpfan-qa/telemetry/spool/acpi")),
+    "e490": (Path("C:/Theseus/E490/warehouse/hardware.duckdb"), Path("C:/Theseus/E490/warehouse/acpi-spool")),
+}
+PLATFORMS = tuple(PROFILE_PATHS)
 MAX_FILE_BYTES = 4*1024**2
 MAX_SPOOL_BYTES = 64*1024**2
 MAX_LINE_BYTES = 64*1024
@@ -59,9 +63,10 @@ def append_row(path, row, spool_bytes):
     return len(data)
 
 
-def publish(spool, platform, report):
+def publish(platform, report):
     if platform not in PLATFORMS or report["schema"] != 1:
         raise ValueError("unsupported platform or schema")
+    spool = PROFILE_PATHS[platform][1]
     spool.mkdir(parents=True, exist_ok=True)
     lock = spool/".acpi-writer.lock"
     with lock.open("x"):
@@ -83,17 +88,15 @@ def main():
     import duckdb
 
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("database", type=Path)
-    p.add_argument("spool", type=Path)
     p.add_argument("platform", choices=PLATFORMS)
     p.add_argument("--limit", type=int, default=3)
     args = p.parse_args()
-    with duckdb.connect(str(args.database), read_only=True) as c:
+    with duckdb.connect(str(PROFILE_PATHS[args.platform][0]), read_only=True) as c:
         c.execute("set threads=2")
         c.execute("begin")
         report = summarize(c, args.limit)
         c.execute("commit")
-    print(json.dumps({"published": publish(args.spool, args.platform, report),
+    print(json.dumps({"published": publish(args.platform, report),
                       "captures": len(report["captures"])}))
 
 
