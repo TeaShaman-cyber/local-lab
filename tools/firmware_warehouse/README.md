@@ -180,3 +180,49 @@ DuckDB resources informing this design:
   — relevant to byte-range alias candidates, not a substitute for value analysis.
 - [petgraph community extension](https://duckdb.org/community_extensions/extensions/petgraph_ext)
   — optional algorithms; no extension installed or required for this stage.
+
+## Bounded context propagation (#365)
+
+The optional fourth stage uses `transfer.materialize(destination, scenarios,
+max_depth=3)` with temporary views over read-only source databases:
+`graph_manifest`, `graph_nodes`, `graph_edges`, `graph_context_calls`,
+`graph_memory` from the seeded graph; `typed_pcode` and
+`dataflow_manifest` from the third stage. Source manifest identities
+must agree. No firmware or private scenario fixtures are committed.
+
+Each scenario supplies a unique `name`, raw entry `root`, `evidence`
+description and `entry` triples [register byte offset, byte width, value].
+The triples must not overlap. Values are little-endian CR16C P-code
+register bytes, not hardware register numbers. Missing bytes mean
+unknown; a join keeps only bytes equal on every arriving modeled path.
+Unique temporaries are instruction-local. Unsupported arithmetic, LOAD
+values and opaque operations cannot produce guessed constants. Conditional
+or internal P-code control invalidates potentially written registers
+rather than executing conditional writes linearly.
+
+The worklist walks the existing static edge table. Direct calls and
+evidenced indirect table slots get distinct bounded call strings. The
+raw-file return/PC register values are discarded on call entry because
+they do not necessarily represent relocated runtime code addresses.
+On the assumed return edge all register knowledge is dropped; no return
+summary or memory-value model is implemented. Contextual indirect slots
+remain candidates, not proven selector feasibility. Depth limits and
+unresolved/out-of-scope edges are retained in `transfer_boundaries`.
+Register constants and resulting addresses are relative to the supplied
+scenario and modeled paths, not assertions about live hardware.
+
+```sql
+SELECT scenario,pc,kind,address,access_bytes
+FROM transfer_memory WHERE address IS NOT NULL ORDER BY ALL;
+SELECT scenario,context,pc,known_bytes FROM transfer_states ORDER BY ALL;
+SELECT scenario,status,count(*) FROM transfer_boundaries GROUP BY ALL;
+```
+
+Known bytes use native DuckDB MAP(UBIGINT, UTINYINT), with context stored
+as VARCHAR[]; four physical tables have canonical row digests and can be
+exported to Parquet with the same bidirectional EXCEPT ALL readback checks.
+The private reproduction driver writes the manifest last. Worklist
+evaluation handles the finite abstract register domain; DuckDB remains
+the persistent query and evidence surface. No new graph extension,
+solver or cloud service is required. This is not a full machine emulator,
+a whole-program analysis or an ordered def-use proof.
