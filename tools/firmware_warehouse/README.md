@@ -61,3 +61,52 @@ not a def-use proof. External targets and unresolved transfers are retained.
 The exporter fails on unexpected structural inconsistencies. P-code semantics
 are a decoder-derived representation, not an independent hardware oracle.
 Lean, graph engines and decompilation are optional downstream consumers.
+
+## Seed-scoped structural graph (#361)
+
+The raw candidate index is unchanged. The optional second stage uses
+`seed_graph.materialize(source_connection, empty_destination_connection,
+firmware_bytes, spec)` to materialize a separate database. Use a read-only
+source connection and a fresh destination in the private workspace. Keep
+the firmware and concrete evidence spec private. The manifest binds the
+input firmware hash, source index logical hash, graph module hash and spec hash.
+All graph tables are read back and checked against canonical logical digests.
+
+The spec contains half-open raw-byte `ranges`, explicit `roots` with
+`pc` and an evidence description, and `tables` with indirect branch
+`pc`, raw file `offset`, slot `count`, `relocation` and `evidence`.
+Each evidenced little-endian 32-bit word pointer resolves as
+`2 * pointer - relocation`. The table targets must be decoded in scope;
+this is not proof of executable boundaries or guard feasibility.
+Optional `call_tables` have the same fields plus a `context` label
+(e.g. a stage identifier); null slots remain null and these context
+candidates are not automatically traversed as unconditional calls.
+
+`graph_nodes` excludes overlapping starts; the walk rejects an
+overlap instead of silently choosing a side. `graph_edges` models local
+P-code branch paths, direct transfers, normal fallthrough and explicitly
+assumed call returns. Unresolved returns/indirect transfers and outside
+scope targets remain visible. Known table candidates supplement rather
+than erase the unresolved indirect edge. Roots are evidence-scoped,
+not necessarily entry points of independent functions; seed membership
+is not dynamic execution, path feasibility or proof of ownership.
+The graph does not interpret opaque CALLOTHER semantics.
+
+```sql
+SELECT * FROM graph_context_calls ORDER BY src, context, slot;
+SELECT * FROM graph_shared_memory WHERE overlap_start=4096;
+WITH RECURSIVE reach(pc,depth) AS (
+  SELECT 0::UBIGINT,0
+  UNION
+  SELECT e.dst,depth+1 FROM reach r JOIN graph_edges e ON r.pc=e.src
+  WHERE e.status='IN_SCOPE' AND depth<12
+)
+SELECT pc,min(depth) FROM reach GROUP BY pc ORDER BY min(depth),pc;
+```
+
+For portability, export each `GRAPH_SCHEMAS` table with DuckDB
+`COPY (SELECT * FROM table_name ORDER BY ALL) TO ... (FORMAT PARQUET,
+COMPRESSION ZSTD)`. Check `EXCEPT ALL` in both directions against
+`read_parquet` and write the manifest last. Use SQL graph queries
+without installing a graph service; context-sensitive data-flow and
+whole-firmware reachability remain separate future layers.
