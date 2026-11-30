@@ -76,8 +76,30 @@ Rollback: disable the timer and restore the old laptop collector if retired.
 Retire only BotHub writers, not the shared Windows task or unrelated providers.
 Preserve existing Prometheus consumers until the dashboard migration is verified.
 
+## Existing host dashboard and retirement
+
+The two BotHub panels (40/41) on `theseus-host` have versioned Loki queries
+in `host-panel-queries.json`. These select the latest successful window within
+15 minutes, require the expected group count, and sum only its model groups.
+Apply only after independently checking those queries and collecting a full
+cloud snapshot. The patch refuses unexpected panel changes and uses Grafana's
+dashboard version check; never force overwrite.
+
+    export GCX_KEYCHAIN=on
+    gcx --context tealaphid71 api /api/dashboards/uid/theseus-host |
+      python3 -B tools/bothub_usage/host_panels.py |
+      gcx --context tealaphid71 api /api/dashboards/db -d @-
+
+Read back both queries and compare their results with the latest complete
+billing snapshot. The health record retains balance, available CAPS, plan
+type, allowance and RUB plan price (unknown if currency is not RUB).
+Retire only the two BotHub subprocess invocations and their obsolete
+Prometheus textfiles in the shared Windows provider wrapper; preserve RunInfra
+and the scheduler. Retain the old scripts for rollback.
+
 Status on 2026-11-30: billing proxy and real report read VERIFIED. Shared
-OTLP transport synthetic write and independent Loki read VERIFIED. The earlier
-attempt to provision a separate Loki proxy failed; it is no longer needed.
-Runtime timer activation, full billing readback, and laptop retirement require
-their own acceptance checks. No private reports or credentials belong in Git.
+OTLP transport synthetic write and independent Loki read VERIFIED. Real
+billing readback verified all groups of a successful window. Earlier separate
+Loki proxy provisioning failed; it is no longer needed. Timer, dashboard and
+laptop retirement have separate runtime acceptance checks recorded in #356.
+No private reports or credentials belong in Git.

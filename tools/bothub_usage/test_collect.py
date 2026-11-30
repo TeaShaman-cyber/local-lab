@@ -60,3 +60,13 @@ class CollectorTests(unittest.TestCase):
     def test_reject_invalid_workbook(self):
         with self.assertRaises(ValueError):
             parse_rows(b"not xlsx")
+
+    def test_existing_account_metrics_preserved(self):
+        account = {"subscription": {"availableBalance": 3, "balance": 4,
+                                    "plan": {"tokens": 5, "price": 6, "currency": "RUB", "type": "x"}}}
+        result = snapshot([], account, 10, 20)
+        assert result["available_caps"] == "3"
+        assert result["balance_caps"] == "4"
+        assert result["plan_tokens"] == "5"
+        assert result["plan_price_rub"] == "6"
+        assert result["plan_type"] == "x"

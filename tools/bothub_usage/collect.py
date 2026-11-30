@@ -112,10 +112,19 @@ def aggregate(rows):
 def snapshot(rows, account, start, end):
     if start >= end:
         raise ValueError("invalid report window")
-    available = (account.get("subscription") or {}).get("availableBalance")
+    subscription = account.get("subscription") or {}
+    plan = subscription.get("plan") or {}
+    available = subscription.get("availableBalance")
+    balance = subscription.get("balance")
+    allowance = plan.get("tokens")
+    price = plan.get("price") if plan.get("currency") == "RUB" else None
     return {"read_ok": 1, "window_start_unix": start, "window_end_unix": end,
             "last_success_timestamp_seconds": int(dt.datetime.now(dt.UTC).timestamp()),
             "available_caps": str(number(available)) if available is not None else None,
+            "balance_caps": str(number(balance)) if balance is not None else None,
+            "plan_tokens": str(number(allowance)) if allowance is not None else None,
+            "plan_price_rub": str(number(price)) if price is not None else None,
+            "plan_type": plan.get("type"),
             "groups": aggregate(rows)}
 
 
