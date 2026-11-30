@@ -288,3 +288,23 @@ establish physical interrupt counts, CPU time, or GPE routing. A lock error
 means retry after the current writer completes; do not stop the collector.
 No scheduled or cloud export is enabled by this tool. Rollback: remove the
 standalone report; existing collection, database and controls are unchanged.
+
+### ACPI aggregate spool (#353)
+
+Run `acpi_spool.py DATABASE SPOOL l14 --limit 3` (or `e490`) with the existing
+warehouse venv. Read-only transaction closes before any spool write. Use one
+writer and a dedicated directory; capture SHA and platform identify each record.
+Daily UTC files are append-only, fsynced, deduplicated and bounded to 4 MiB each,
+64 MiB total, and 64 KiB per record. Conflicts, partial tails, stale writer locks
+and capacity failures require operator review; no automatic deletion or silent
+truncation. The newest three captures are selected, not guaranteed gapless
+backfill. A reader lock failure is retriable at the next opportunity. The two
+flat counters are nullable when the corresponding event kind was not observed.
+Raw ETW payloads, process IDs and network identifiers are not selected.
+The L14 Alloy route is a separate `job=hardware-warehouse,stream=acpi_summary`
+source under the existing mounted spool's `acpi` subdirectory; filenames are
+not indexed labels. Daily files avoid creating a tailer per capture. Loki
+arrival time is not capture time; use `started_ns`/`ended_ns` and deduplicate by
+platform/SHA. E490 has no verified live Alloy route; keep its spool local until
+an authorized transport is validated. Rollback: disable only the spool job and
+remove the separate source; preserve files and existing warehouse/Tpfan.

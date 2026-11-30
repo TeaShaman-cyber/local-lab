@@ -644,3 +644,25 @@ loki.process "tpfan_snapshot" {
   }
   forward_to = [loki.write.grafana_cloud.receiver]
 }
+
+// Compact ACPI warehouse aggregates (#353), separate from TPFan samples.
+local.file_match "acpi_summary" {
+  path_targets = [
+    {"__path__" = "E:/tpfan-qa/telemetry/spool/acpi/acpi-*.jsonl", "job" = "hardware-warehouse", "stream" = "acpi_summary"},
+  ]
+  sync_period = "60s"
+}
+loki.source.file "acpi_summary" {
+  targets = local.file_match.acpi_summary.targets
+  file_watch {
+    min_poll_frequency = "30s"
+    max_poll_frequency = "30s"
+  }
+  forward_to = [loki.process.acpi_summary.receiver]
+}
+loki.process "acpi_summary" {
+  stage.label_drop {
+    values = ["filename"]
+  }
+  forward_to = [loki.write.grafana_cloud.receiver]
+}

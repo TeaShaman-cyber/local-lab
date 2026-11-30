@@ -22,7 +22,9 @@ def test_project_keeps_existing_pipelines_and_labels():
     assert 'hermes_llm_calls_total' in result
     assert 'prometheus.scrape "alloy_self"' in result
     assert 'ignore_older_than' not in result
-    assert result.count('min_poll_frequency = "30s"') == 2
+    assert result.count('min_poll_frequency = "30s"') == 3
+    assert '/host/tpfan/spool/acpi/acpi-*.jsonl' in result
+    assert 'loki.process "acpi_summary"' in result
     assert 'sys.env("GRAFANA_API_TOKEN")' in result
     assert 'password = "<PASTE_TOKEN_HERE>"' not in result
 

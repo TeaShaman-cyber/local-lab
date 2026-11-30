@@ -44,7 +44,7 @@ def project_config(text: str) -> str:
         text = replace_exact(text, old, new)
     text = replace_exact(text, "http://127.0.0.1:23960", "http://theseus-docker-socket-proxy:2375", 2)
     text = replace_exact(text, "C:/Users/s.poklad/AppData/Local/hermes/logs/", "/host/hermes/", 5)
-    text = replace_exact(text, "E:/tpfan-qa/telemetry/", "/host/tpfan/", 3)
+    text = replace_exact(text, "E:/tpfan-qa/telemetry/", "/host/tpfan/", 4)
     text = replace_exact(text, 'sync_period = "5s"', 'sync_period = "60s"', 2)
     for stream in ("tpfan_archive", "tpfan_snapshot"):
         text = replace_exact(
