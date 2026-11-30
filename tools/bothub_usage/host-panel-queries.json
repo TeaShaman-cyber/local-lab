@@ -1,0 +1,22 @@
+{
+  "40": {
+    "expr": "sum by (model) ((last_over_time({service_name=\"bothub\",deployment_environment_name=\"production\"} | json kind=\"kind\", model=\"model\", provider=\"provider\", key_id=\"api_key_id\", win=\"window_end_unix\", amount=\"caps\" | kind=\"group\" | unwrap amount | __error__=\"\" [15m])) and on (win) (topk(1, max by (win) (max_over_time({service_name=\"bothub\",deployment_environment_name=\"production\"} | json kind=\"kind\", ok=\"read_ok\", win=\"window_end_unix\", end=\"window_end_unix\" | kind=\"health\" | ok=\"1\" | unwrap end | __error__=\"\" [15m])))) and on (win) (count by (win) (last_over_time({service_name=\"bothub\",deployment_environment_name=\"production\"} | json kind=\"kind\", model=\"model\", provider=\"provider\", key_id=\"api_key_id\", win=\"window_end_unix\", amount=\"caps\" | kind=\"group\" | unwrap amount | __error__=\"\" [15m])) == on (win) (max by (win) (last_over_time({service_name=\"bothub\",deployment_environment_name=\"production\"} | json kind=\"kind\", ok=\"read_ok\", win=\"window_end_unix\", n=\"group_count\" | kind=\"health\" | ok=\"1\" | unwrap n | __error__=\"\" [15m])))))",
+    "datasource": {
+      "type": "loki",
+      "uid": "grafanacloud-logs"
+    },
+    "queryType": "instant",
+    "legendFormat": "{{model}}",
+    "refId": "A"
+  },
+  "41": {
+    "expr": "sum by (model) ((last_over_time({service_name=\"bothub\",deployment_environment_name=\"production\"} | json kind=\"kind\", model=\"model\", provider=\"provider\", key_id=\"api_key_id\", win=\"window_end_unix\", amount=\"requests\" | kind=\"group\" | unwrap amount | __error__=\"\" [15m])) and on (win) (topk(1, max by (win) (max_over_time({service_name=\"bothub\",deployment_environment_name=\"production\"} | json kind=\"kind\", ok=\"read_ok\", win=\"window_end_unix\", end=\"window_end_unix\" | kind=\"health\" | ok=\"1\" | unwrap end | __error__=\"\" [15m])))) and on (win) (count by (win) (last_over_time({service_name=\"bothub\",deployment_environment_name=\"production\"} | json kind=\"kind\", model=\"model\", provider=\"provider\", key_id=\"api_key_id\", win=\"window_end_unix\", amount=\"requests\" | kind=\"group\" | unwrap amount | __error__=\"\" [15m])) == on (win) (max by (win) (last_over_time({service_name=\"bothub\",deployment_environment_name=\"production\"} | json kind=\"kind\", ok=\"read_ok\", win=\"window_end_unix\", n=\"group_count\" | kind=\"health\" | ok=\"1\" | unwrap n | __error__=\"\" [15m])))))",
+    "datasource": {
+      "type": "loki",
+      "uid": "grafanacloud-logs"
+    },
+    "queryType": "instant",
+    "legendFormat": "{{model}}",
+    "refId": "A"
+  }
+}

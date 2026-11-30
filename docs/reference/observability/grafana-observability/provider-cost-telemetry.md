@@ -131,6 +131,20 @@ touching credentials: identical hashes mean the consumer's state is wrong (stale
 process after a rotation, a different variable substituted), and rotating the key
 would break the caller that works.
 
+### Portable cloud collector (#356)
+
+Billing uses `bothub.chat`, not the inference host `openai.bothub.chat`.
+The separate exe.dev integration `bothub-billing` was verified against
+both authenticated account and XLSX endpoints. The inference proxy is unchanged.
+The existing provider-held OTLP proxy delivers logs into the same private Loki
+stack under service.name=bothub; no new credential transfer is needed.
+Source, tests, OTLP publisher, systemd user timer, and rollout/rollback procedure:
+[tools/bothub_usage/README.md](../../../../tools/bothub_usage/README.md).
+The provider report contains CAPS, RUB and API-key attribution; do not
+expose raw key values or private transaction rows. The cloud collector uses
+explicit seven-day windows, and incomplete readings must not appear as zero.
+Keep the laptop writer until cloud ingestion and dashboard readback are verified.
+
 ### Parsing the xlsx without dependencies
 
 An xlsx is a zip of XML; the standard library is enough and keeps the scheduled
