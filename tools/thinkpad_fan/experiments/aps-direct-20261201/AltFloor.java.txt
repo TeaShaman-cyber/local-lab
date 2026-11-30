@@ -1,0 +1,106 @@
+import ghidra.app.script.GhidraScript;
+import ghidra.pcode.emu.*;
+import ghidra.program.model.address.*;
+import ghidra.program.model.pcode.PcodeOp;
+import ghidra.pcode.exec.PcodeExecutorStatePiece.Reason;
+import java.util.*;
+public class AltFloor extends GhidraScript {
+ final long base=0x20100, rec=0x11454, stop=0x14000;
+ long number(byte[] a){long n=0;for(int i=a.length-1;i>=0;i--)n=(n<<8)|(a[i]&255);return n;}
+ byte[] bytes(long v,int n){byte[] a=new byte[n];for(int i=0;i<n;i++)a[i]=(byte)(v>>>(8*i));return a;}
+ class VM {
+  PcodeEmulator emu; PcodeThread<byte[]> cpu; long romEnd,steps=0; int reply=-1; int acpiReply=-1;
+  VM(int count)throws Exception{
+   byte[] rom=new byte[(int)currentProgram.getMemory().getSize()];currentProgram.getMemory().getBytes(toAddr(0),rom);romEnd=base+rom.length;
+   emu=new PcodeEmulator(currentProgram.getLanguage(),new PcodeEmulationCallbacks<byte[]>(){
+    public void beforeLoad(PcodeThread<byte[]> t,PcodeOp op,AddressSpace s,byte[] off,int n){guard(number(off),n,false);}
+    public void beforeStore(PcodeThread<byte[]> t,PcodeOp op,AddressSpace s,byte[] off,int n,byte[] v){guard(number(off),n,true);if(number(off)==0xfff7a0L)acpiReply=(int)number(v);}
+   });
+   emu.getSharedState().setConcrete(toAddr(base),rom);
+   for(long[] r:new long[][]{{rec,0x160},{0x11058,2},{0x13727,1},{0x11134,4},{0x12c7c,4},{0xfff79e,5},{0x13719,4},{0x136ae,4},{0x113e8,8},{0x150e4,4},{0x12f46,2},{0x12f44,2},{0x14000,256}})emu.getSharedState().setConcrete(toAddr(r[0]),new byte[(int)r[1]]);
+   cpu=emu.newThread();
+   for(String n:new String[]{"R0","R1","R2","R3","R4","R5","R6","R7","R8","R9","R10","R11","R12","R13","SP","RA","PSR"})if(currentProgram.getRegister(n)!=null)reg(n,0);
+   put(0x11058,2,count);put(0x150e4,4,1);put(0x136b1,1,96);put(0x136ae,1,1);put(0x136b0,1,2);
+  }
+  boolean in(long a,int n,long l,long h){return a>=l&&a+n<=h;}
+  void guard(long a,int n,boolean write){
+   if(!write&&in(a,n,0x13727,0x13728))return;
+   if(!write&&(in(a,n,base,romEnd)||in(a,n,rec,rec+0x160)||in(a,n,0x11058,0x1105a)))return;
+   if(in(a,n,0x136ae,0x136b2)||in(a,n,0x11134,0x11138)||in(a,n,0x12c7c,0x12c80)||in(a,n,0xfff79e,0xfff7a3)||in(a,n,0x13719,0x1371d)||in(a,n,0x113e8,0x113f0)||in(a,n,0x150e4,0x150e8)||in(a,n,0x12f46,0x12f48)||in(a,n,0x12f44,0x12f46)||in(a,n,0x14000,0x14100))return;
+   throw new IllegalStateException("UNMODELED "+(write?"write":"read")+" "+Long.toHexString(a)+" size="+n+" pc="+cpu.getCounter());
+  }
+  void put(long a,int n,int v){emu.getSharedState().setConcrete(toAddr(a),bytes(v,n));}
+  int get(long a,int n){return (int)number(emu.getSharedState().inspectConcrete(toAddr(a),n));}
+  void reg(String n,long v){var r=currentProgram.getRegister(n);cpu.getState().setVar(r,bytes(v,r.getMinimumByteSize()));}
+  long reg(String n){return number(cpu.getState().getVar(currentProgram.getRegister(n),Reason.INSPECT));}
+  int call(long off,int arg,int value)throws Exception{
+   reg("SP",0x14100);reg("RA",stop/2);reg("R2",arg);reg("R3",0);reg("R4",value);reg("PSR",0);
+   cpu.overrideCounter(toAddr(base+off));cpu.overrideContextWithDefault();
+   int n=0;while(cpu.getCounter().getOffset()!=stop&&n++<1000){
+    long p=cpu.getCounter().getOffset();
+    if(p<base||p>=romEnd)throw new Exception("UNMODELED PC "+Long.toHexString(p));
+    cpu.stepInstruction();steps++;
+   }
+   if(cpu.getCounter().getOffset()!=stop)throw new Exception("step budget");
+   return (int)reg("R0")&255;
+  }
+  void event(boolean command,int value)throws Exception{
+   reg("SP",0x14100-4);put(0x14100-4,4,0);reg("RA",stop/2);reg("R2",command?1:0);reg("R3",value);reg("R4",0);reg("R5",0);reg("PSR",0);
+   cpu.overrideCounter(toAddr(base+0x16caa));cpu.overrideContextWithDefault();
+   int n=0;reply=-1;
+   // Advance modeled clock to avoid repeated-request rate-limiter branch.
+   put(0x150e4,4,get(0x150e4,4)+1);
+   while(cpu.getCounter().getOffset()!=stop&&n++<1500){
+    long p=cpu.getCounter().getOffset();
+    if(p==base+0x9d36){reply=(int)reg("R2")&255;cpu.overrideCounter(toAddr(reg("RA")*2));continue;}
+    if(p<base||p>=romEnd)throw new Exception("UNMODELED PC "+Long.toHexString(p));
+    cpu.stepInstruction();steps++;
+   }
+   if(cpu.getCounter().getOffset()!=stop)throw new Exception("step budget");
+  }
+  int read(int address)throws Exception{
+   event(true,0x80);event(false,address);
+   if(reply<0)throw new Exception("missing reply");
+   return reply;
+  }
+  void acpi(boolean command,int value)throws Exception{
+   put(0xfff79e,1,command?8:0);put(0xfff7a2,1,value);
+   reg("SP",0x14100);reg("RA",stop/2);reg("PSR",0);
+   cpu.overrideCounter(toAddr(base+0x5a32));cpu.overrideContextWithDefault();
+   int n=0;acpiReply=-1;
+   while(cpu.getCounter().getOffset()!=stop&&n++<1500){
+    long p=cpu.getCounter().getOffset();
+    if(p==base+0xbfa8||p==0x1643cL||p==0xff633cL||p==0xffff633cL){cpu.overrideCounter(toAddr(reg("RA")*2));continue;}
+    if(p==base+0x1139a)throw new Exception("unexpected ordinary write");
+    if(p<base||p>=romEnd)throw new Exception("UNMODELED PC "+Long.toHexString(p));
+    cpu.stepInstruction();steps++;
+   }
+   if(cpu.getCounter().getOffset()!=stop)throw new Exception("step budget");
+  }
+  int ar(int address)throws Exception{acpi(true,0x80);acpi(false,address);if(acpiReply<0)throw new Exception("missing ACPI reply");return acpiReply;}
+  int[] row(int selector)throws Exception{
+   event(true,0x81);event(false,0x81);event(false,selector);
+   if(get(0x1371c,1)!=selector)throw new Exception("selector mismatch");
+   int[] out=new int[16];for(int i=0;i<16;i++)out[i]=read(0xa0+i);
+   if(get(0x136b1,1)!=96||get(0x136ae,1)!=1||get(0x136b0,1)!=2)
+    throw new Exception("ordinary parser changed");
+   println("ALT_ROW "+Integer.toHexString(selector)+" bytes="+Arrays.toString(out)+" steps="+steps+" ordinary parser unchanged");
+   return out;
+  }
+ }
+ void eq(int[] row,int[] expected,String s)throws Exception{
+  for(int i=0;i<5;i++){int w=row[2*i]|row[2*i+1]<<8;if(w!=expected[i])throw new Exception(s+" word "+i+" expected "+expected[i]+" got "+w);}
+  for(int i=10;i<16;i++)if(row[i]!=0)throw new Exception("tail "+i+" "+row[i]);
+  println("PASS "+s+" words="+Arrays.toString(expected));
+ }
+ void seed(VM v,int index,int[] values){int[] fields={0x16,0x10,0x20,0x1c,0x1e};for(int i=0;i<5;i++)v.put(rec+index*0xb0+fields[i],2,values[i]);}
+ public void run()throws Exception{
+ for(int[] expected:new int[][]{{2550,5050,481,500,481},{2550,0,0,500,481},{2550,0,0,500,25},{2550,2550,170,500,25}}){
+  VM v=new VM(1); seed(v,0,expected); v.put(0x1371c,1,0);
+  eq(v.row(0x56),expected,"alternate row");
+  v.event(true,0x81);v.event(false,0x81);v.event(false,0);
+  if(v.read(0x81)!=0||v.ar(0x81)!=96)throw new Exception("restore");
+ }
+ println("ALT_FLOOR_PASS");
+ }
+}

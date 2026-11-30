@@ -1,0 +1,41 @@
+"""One-shot diagnostic, not a fan controller or recurring collector."""
+from r17_row_transport import StrictTransport
+
+class FanTransport(StrictTransport):
+    def read(self,address):
+        if address not in (0x84,0x85):
+            return super().read(address)
+        end=self.start()
+        self.address(0x80,address,end)
+        self.wait(1,1,end)
+        value=self.port.data_read()
+        self.wait(3,0,end)
+        self.certain=True
+        return value
+
+    def mode(self,value):
+        if value not in (0,128):
+            raise ValueError("only Manual 0 and BIOS")
+        end=self.start()
+        self.address(0x81,0x2f,end)
+        self.port.data_write(value)
+        self.wait(3,0,end)
+        self.certain=True
+        if self.read(0x2f)!=value:
+            raise RuntimeError("fan mode not confirmed")
+
+    def write_selector(self,value):
+        if value not in (0,0x56):
+            raise ValueError("selector outside diagnostic scope")
+        end=self.start()
+        self.address(0x81,0x81,end)
+        self.port.data_write(value)
+        self.wait(3,0,end)
+        self.certain=True
+
+def experiment(mode,capture):
+    try:
+        mode(0)
+        return capture()
+    finally:
+        mode(128)
