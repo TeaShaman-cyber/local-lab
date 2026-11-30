@@ -17,6 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install --require-hashes --only-binary=:all: -r tools/firmware_warehouse/requirements.txt
+      - run: |
+          pip install --require-hashes --only-binary=:all: -r tools/firmware_warehouse/requirements.txt
       - run: ruff check tools/firmware_warehouse
       - run: python -m pytest tools/firmware_warehouse -q
