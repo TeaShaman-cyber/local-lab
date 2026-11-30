@@ -31,21 +31,28 @@ read-only and is deliberately not run on GitHub Actions.
 
 ## Cloud delivery and schedule
 
-The publisher sends JSON log records to the private Loki integration
-`finops-grafana-loki` at `/loki/api/v1/push`. It never receives a Grafana
-credential. The destination is the existing Grafana Cloud stack; do not
-reuse a Dreaming-specific integration. A successful response is HTTP 204.
-On a failed provider read emit only a health record with read_ok=0.
+The publisher uses the already attached Grafana OTLP HTTP proxy
+`dreaming-grafana-otlp-v2` at `/otlp/v1/logs`. Its credential originated
+from the shared Hindsight OTLP configuration and remains provider-held.
+A synthetic probe was independently read from the same private Grafana Loki
+stack on 2026-11-30. Owner requested reuse without further secret transfers;
+the separate service name is `bothub`, not Dreaming Worker. No proxy or
+Dreaming configuration is changed. The native Grafana catalog integration
+serves the management API; Loki catalog setup would require another credential
+provisioning. The existing OTLP route avoids that work.
+
+On failed provider read emit only a health record with read_ok=0.
 On delivery failure return nonzero and log only the exception class.
+HTTP 204 or HTTP 200 without rejected records is accepted.
 
 The records are rolling seven-day snapshots, not transaction deltas.
 Use the stream selector:
 
-    {service_name="bothub",log_type="billing",job="bothub-billing"}
+    {service_name="bothub",deployment_environment_name="production"}
 
 Filter with `| json | kind="health"` or `| json | kind="group"`.
 Group records carry window_start_unix and window_end_unix. Select the most
-recent successful complete window, then aggregate its groups; do not sum
+recent successful complete window (health.group_count must match the group records), then aggregate its groups; do not sum
 successive snapshots. Missing cache counts remain null. Private API-key
 pseudonyms must never be copied into public issues or artifacts.
 
@@ -69,8 +76,8 @@ Rollback: disable the timer and restore the old laptop collector if retired.
 Retire only BotHub writers, not the shared Windows task or unrelated providers.
 Preserve existing Prometheus consumers until the dashboard migration is verified.
 
-Status on 2026-11-30: billing proxy and real report read VERIFIED. Loki
-integration creation returned exit 1 after owner-approved SSH provisioning;
-independent Reflection did not show an attachment. Delivery, timer activation
-and laptop retirement are BLOCKED pending valid ingestion configuration.
-No private reports or credentials belong in the repository.
+Status on 2026-11-30: billing proxy and real report read VERIFIED. Shared
+OTLP transport synthetic write and independent Loki read VERIFIED. The earlier
+attempt to provision a separate Loki proxy failed; it is no longer needed.
+Runtime timer activation, full billing readback, and laptop retirement require
+their own acceptance checks. No private reports or credentials belong in Git.

@@ -5,21 +5,42 @@ import urllib.request
 
 from collect import collect
 
-PUSH = "https://finops-grafana-loki.int.exe.xyz/loki/api/v1/push"
+PUSH = "https://dreaming-grafana-otlp-v2.int.exe.xyz/otlp/v1/logs"
 
 
 def payload(snapshot, timestamp):
     health = {k: v for k, v in snapshot.items() if k != "groups"}
+    if snapshot["read_ok"]:
+        health["group_count"] = len(snapshot["groups"])
     lines = [dict(health, kind="health")]
     if snapshot["read_ok"]:
         lines.extend(dict(g, kind="group", window_end_unix=snapshot["window_end_unix"],
                           window_start_unix=snapshot["window_start_unix"])
                      for g in snapshot["groups"])
-    return {"streams": [{"stream": {"service_name": "bothub", "log_type": "billing",
-                                    "host": "theseus-exe-shell-probe", "job": "bothub-billing"},
-                         "values": [[str(timestamp), json.dumps(line, ensure_ascii=True,
-                                                               allow_nan=False)]
-                                    for line in lines]}]}
+    attributes = {"service.name": "bothub", "deployment.environment.name": "production",
+                  "host.name": "theseus-exe-shell-probe"}
+    records = [{"timeUnixNano": str(timestamp), "severityNumber": 9,
+                "severityText": "INFO",
+                "body": {"stringValue": json.dumps(line, ensure_ascii=True, allow_nan=False)}}
+               for line in lines]
+    return {"resourceLogs": [{
+        "resource": {"attributes": [{"key": k, "value": {"stringValue": v}}
+                                    for k, v in attributes.items()]},
+        "scopeLogs": [{"scope": {"name": "theseus.finops"}, "logRecords": records}],
+    }]}
+
+
+def validate_reply(status, body):
+    if status == 204 and not body:
+        return
+    if status != 200:
+        raise ValueError("unexpected OTLP response")
+    result = json.loads(body)
+    if not isinstance(result, dict):
+        raise ValueError("invalid OTLP response")
+    partial = result.get("partialSuccess", {})
+    if not isinstance(partial, dict) or int(partial.get("rejectedLogRecords", 0)) != 0:
+        raise ValueError("OTLP rejected records")
 
 
 def push(snapshot):
@@ -30,8 +51,7 @@ def push(snapshot):
     req = urllib.request.Request(PUSH, data=json.dumps(payload(snapshot, time.time_ns())).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as reply:
-        if reply.status != 204:
-            raise ValueError("unexpected Loki response")
+        validate_reply(reply.status, reply.read(65537))
 
 
 def main():

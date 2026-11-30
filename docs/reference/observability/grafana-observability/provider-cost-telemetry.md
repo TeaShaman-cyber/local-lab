@@ -136,7 +136,9 @@ would break the caller that works.
 Billing uses `bothub.chat`, not the inference host `openai.bothub.chat`.
 The separate exe.dev integration `bothub-billing` was verified against
 both authenticated account and XLSX endpoints. The inference proxy is unchanged.
-Source, tests, Loki publisher, systemd user timer, and rollout/rollback procedure:
+The existing provider-held OTLP proxy delivers logs into the same private Loki
+stack under service.name=bothub; no new credential transfer is needed.
+Source, tests, OTLP publisher, systemd user timer, and rollout/rollback procedure:
 [tools/bothub_usage/README.md](../../../../tools/bothub_usage/README.md).
 The provider report contains CAPS, RUB and API-key attribution; do not
 expose raw key values or private transaction rows. The cloud collector uses
