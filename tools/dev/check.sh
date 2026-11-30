@@ -81,7 +81,7 @@ lint_fail=0
 echo "=== mutation helper tests ==="
 if python -c 'import pytest' >/dev/null 2>&1; then
     python -m pytest mutation/test_mutation_tools.py tools/context_backend tools/state_db_backup \
-        tools/contracts/test_check_upstream_promotion.py tools/contracts/test_render_alloy_linux.py tools/thinkpad_fan -q
+        tools/contracts/test_check_upstream_promotion.py tools/contracts/test_render_alloy_linux.py tools/thinkpad_fan tools/bothub_usage -q
 else
     if [ "$STRICT" -eq 1 ]; then
         echo "FAIL pytest not installed (STRICT=1)" >&2
