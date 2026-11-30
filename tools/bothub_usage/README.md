@@ -29,8 +29,48 @@ Offline verification: `python3 -B -m unittest discover -s tools/bothub_usage`.
 The existing repository QA gate also discovers these tests. Live smoke is
 read-only and is deliberately not run on GitHub Actions.
 
-Remaining migration: choose an authorized Grafana write transport scoped to
-billing metrics, version the one-shot service and timer, independently verify
-sink and freshness, then retire only the redundant laptop BotHub writer.
-Do not reuse Dreaming-specific ingestion credentials by assumption. No live
-Grafana writes, timers or laptop task changes in this patch.
+## Cloud delivery and schedule
+
+The publisher sends JSON log records to the private Loki integration
+`finops-grafana-loki` at `/loki/api/v1/push`. It never receives a Grafana
+credential. The destination is the existing Grafana Cloud stack; do not
+reuse a Dreaming-specific integration. A successful response is HTTP 204.
+On a failed provider read emit only a health record with read_ok=0.
+On delivery failure return nonzero and log only the exception class.
+
+The records are rolling seven-day snapshots, not transaction deltas.
+Use the stream selector:
+
+    {service_name="bothub",log_type="billing",job="bothub-billing"}
+
+Filter with `| json | kind="health"` or `| json | kind="group"`.
+Group records carry window_start_unix and window_end_unix. Select the most
+recent successful complete window, then aggregate its groups; do not sum
+successive snapshots. Missing cache counts remain null. Private API-key
+pseudonyms must never be copied into public issues or artifacts.
+
+## Install after ingestion authority is verified
+
+Run as the governed exe.dev user from the accepted Git revision:
+
+    install -d -m 700 ~/.local/share/theseus/bothub-billing ~/.config/systemd/user
+    install -m 600 tools/bothub_usage/collect.py tools/bothub_usage/publish.py ~/.local/share/theseus/bothub-billing/
+    install -m 644 tools/bothub_usage/bothub-billing.service tools/bothub_usage/bothub-billing.timer ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    systemctl --user start bothub-billing.service
+
+Check the service exit and independent Grafana query. Only then:
+
+    systemctl --user enable --now bothub-billing.timer
+    systemctl --user list-timers bothub-billing.timer
+
+The timer runs every five minutes. Linger is already enabled on the selected VM.
+Rollback: disable the timer and restore the old laptop collector if retired.
+Retire only BotHub writers, not the shared Windows task or unrelated providers.
+Preserve existing Prometheus consumers until the dashboard migration is verified.
+
+Status on 2026-11-30: billing proxy and real report read VERIFIED. Loki
+integration creation returned exit 1 after owner-approved SSH provisioning;
+independent Reflection did not show an attachment. Delivery, timer activation
+and laptop retirement are BLOCKED pending valid ingestion configuration.
+No private reports or credentials belong in the repository.

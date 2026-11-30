@@ -1,0 +1,11 @@
+[Unit]
+Description=Theseus BotHub billing snapshot to Grafana
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B %h/.local/share/theseus/bothub-billing/publish.py
+TimeoutStartSec=120
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077

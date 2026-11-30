@@ -1,10 +1,9 @@
 import io
 import json
+import unittest
 import zipfile
 from decimal import Decimal
 from xml.sax.saxutils import escape
-
-import unittest
 
 from collect import aggregate, parse_rows, snapshot
 

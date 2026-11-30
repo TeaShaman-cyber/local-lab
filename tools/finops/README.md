@@ -16,9 +16,9 @@ price list is not a bill and must not be displayed like one.
 | RunInfra | none confirmed | yes | appears as `provider=custom` |
 | OpenAI / Codex | none — ChatGPT subscription | yes | `provider=openai-codex`; burns the 5h limit |
 | Timeweb | MCP `get_account_finances`, rubles | n/a | infrastructure, not inference |
-| BotHub | none | none in inference logs | $0 while Hindsight runs on a free model |
+| BotHub | actual account and XLSX usage report (CAPS and RUB) | report includes token and cache counts | portable collector: [BotHub billing](../bothub_usage/README.md), #356 |
 
-Only `deepinfra` and `nous` publish `log_type="billing"` streams to Loki.
+See [BotHub billing](../bothub_usage/README.md) for the planned cloud Loki stream; until sink acceptance the Windows BotHub metrics remain active.
 
 ## Prices used in the estimate panels
 
