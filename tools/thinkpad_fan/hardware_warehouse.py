@@ -20,6 +20,7 @@ BUDGET = 5*GIB
 HEADROOM = GIB
 RESERVE = 10*GIB
 SESSION = "TheseusHardwareWarehouse"
+ACPI_SESSION = "TheseusE490AcpiWarehouse"
 FIELDS = """seq ok dispatch begin_ms end_ms handler now epoch poll_epoch ordered mode level ack ec_max ta ra tb rb rpm_a lo_a hi_a rpm_b lo_b hi_b cpu_valid cpu_time package hottest command_ok post_level post_pending""".split()
 NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
 CHANNELS = {
@@ -180,6 +181,23 @@ def init(c):
     c.execute("create table if not exists windows_batches(channel varchar,query_ns bigint,lookback_ms bigint,n bigint,capped boolean)")
     c.execute("create table if not exists capture_batches(sha varchar primary key,started_ns bigint,ended_ns bigint,events_lost bigint,buffers_lost bigint,mode varchar)")
     c.execute("create or replace view hardware_timeline as select timestamp_ns,provider_name as provider,event_id,'ETW' as source from events union all select timestamp_ns,provider,event_id,'EventLog' from windows_events")
+    c.execute("""CREATE OR REPLACE VIEW acpi_activity AS
+        SELECT sha,ordinal,timestamp_ns,event_id,version,
+          try_cast(json_extract_string(event,'$.process_id') AS BIGINT) process_id,
+          try_cast(json_extract_string(event,'$.thread_id') AS BIGINT) thread_id,
+          CASE WHEN version=0 AND event_id IN (7,23)
+            THEN json_extract_string(event,'$.properties.AmlMethodName') END method_name,
+          CASE WHEN version=0 AND event_id=7
+            THEN try_cast(json_extract_string(event,'$.properties.AmlMethodState') AS BIGINT) END method_state,
+          CASE WHEN version=0 AND event_id=7
+            THEN try_cast(json_extract_string(event,'$.properties.AmlElapsedTime') AS BIGINT) END elapsed_raw,
+          CASE WHEN version=0 AND event_id=23
+            THEN try_cast(json_extract_string(event,'$.properties.Frequency') AS BIGINT) END frequency_raw,
+          CASE WHEN version=0 AND event_id=11
+            THEN json_extract_string(event,'$.properties.ThermalZoneDeviceInstance') END thermal_zone,
+          CASE WHEN version=0 AND event_id=11
+            THEN try_cast(json_extract_string(event,'$.properties.Temperature') AS BIGINT) END temperature_raw
+        FROM events WHERE lower(trim(provider_id,'{}'))='c514638f-7723-485b-bcfc-96565d735d4a'""")
 
 def import_windows(c):
     for channel, providers in CHANNELS.items():
@@ -289,30 +307,42 @@ def anchor():
 def offset(a):
     return a["unix_ns"]-(a["tick_before"]+a["tick_after"])*500000
 
-def capture(root, seconds):
+def capture(root, seconds, *, acpi_only=False):
+    if not 1 <= seconds <= 240:
+        raise ValueError("capture seconds must be 1..240")
+    session_name = ACPI_SESSION if acpi_only else SESSION
     # Dedicated name; if it already exists, do not take over an unknown writer.
-    if command(["logman","query",SESSION,"-ets"]).returncode==0:
+    if command(["logman","query",session_name,"-ets"]).returncode==0:
         raise RuntimeError("owned session already running; inspect before recovery")
-    folder=root/"etl"/("segment-"+str(time.time_ns()))
+    folder=root/("acpi-etl" if acpi_only else "etl")/("segment-"+str(time.time_ns()))
     folder.mkdir(parents=True)
     path=folder/"hardware.etl"
-    profile=Path(__file__).with_name("hardware_providers.txt")
+    profile=Path(__file__).with_name("hardware_providers_e490.txt" if acpi_only else "hardware_providers.txt")
     shutil.copyfile(profile,folder/"providers.txt")
-    checked(["logman","start",SESSION,"-pf",str(folder/"providers.txt"),"-o",str(path),"-f","bincirc","-max","16","-ets"])
+    checked(["logman","start",session_name,"-pf",str(folder/"providers.txt"),"-o",str(path),"-f","bincirc","-max","16","-ets"])
     try:
         a=anchor()
-        session=checked(["logman","query",SESSION,"-ets"])
+        session=checked(["logman","query",session_name,"-ets"])
         (folder/"session.txt").write_bytes(session)
         if any(line.split()[0].encode().lower() not in session.lower()
                for line in (folder/"providers.txt").read_text().splitlines() if line.strip()):
             raise RuntimeError("provider readback mismatch")
-        from cpu_limits import collect_interval
-        from cpu_limits_windows import PlatformReader
-        cpu_batch = collect_interval(seconds, PlatformReader)
+        if acpi_only:
+            time.sleep(seconds)
+        else:
+            from cpu_limits import collect_interval
+            from cpu_limits_windows import PlatformReader
+            cpu_batch = collect_interval(seconds, PlatformReader)
         b=anchor()
     finally:
-        checked(["logman","stop",SESSION,"-ets"])
-    (folder/"cpu-limits.json").write_text(json.dumps(cpu_batch), encoding="utf-8")
+        checked(["logman","stop",session_name,"-ets"])
+    if acpi_only:
+        if command(["logman","query",session_name,"-ets"]).returncode == 0:
+            raise RuntimeError("ACPI trace session still active")
+        if not path.is_file() or not path.stat().st_size:
+            raise RuntimeError("ACPI trace file missing or empty")
+    else:
+        (folder/"cpu-limits.json").write_text(json.dumps(cpu_batch), encoding="utf-8")
     (folder/"anchors.json").write_text(json.dumps([a,b]))
     return folder
 
@@ -333,7 +363,7 @@ def _etl_rows(sha, events):
     return rows,lost,buflost
 
 
-def import_trace(c,folder):
+def import_trace(c,folder, *, mode="circular16MiB"):
     from pyetwkit._core import EtlReader
     p=folder/"hardware.etl"
     if p.stat().st_size>32*1024**2:
@@ -351,7 +381,7 @@ def import_trace(c,folder):
     try:
         insert(c,"events",["sha","ordinal","timestamp_ns","provider_id","provider_name","event_id","version","task","opcode","level","event"],rows)
         c.execute("insert into imports values (?,?,?,?)",[h,str(p),p.stat().st_size,len(rows)])
-        c.execute("insert into capture_batches values (?,?,?,?,?,?)",[h,a["unix_ns"],b["unix_ns"],lost,buflost,"circular16MiB"])
+        c.execute("insert into capture_batches values (?,?,?,?,?,?)",[h,a["unix_ns"],b["unix_ns"],lost,buflost,mode])
         if drift<=32000000 and b["tick_before"]>a["tick_after"]:
             c.execute("insert into trace_anchors values (?,?,?,?,?)",[h,a["tick_after"],b["tick_before"],offset(a),drift])
         c.execute("commit")
@@ -360,34 +390,36 @@ def import_trace(c,folder):
         raise
     print("ETL",len(rows),"lost",lost,buflost,"drift_ns",drift,flush=True)
 
-def main():
+def main(argv=None, *, root=None, source=None):
+    root = ROOT if root is None else root
+    source = SOURCE if source is None else source
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--seconds",type=int,default=240)
     p.add_argument("--import-only",action="store_true")
-    a=p.parse_args()
+    a=p.parse_args(argv)
     if not 1<=a.seconds<=240:
         p.error("seconds must be 1..240")
-    check_room(ROOT)
+    check_room(root)
     if not a.import_only:
-        capture(ROOT,a.seconds)
-    with connect(ROOT) as c:
+        capture(root,a.seconds)
+    with connect(root) as c:
         init(c)
-        for folder in sorted((ROOT/"etl").glob("segment-*")):
-            check_room(ROOT)
+        for folder in sorted((root/"etl").glob("segment-*")):
+            check_room(root)
             if (folder/"anchors.json").is_file():
                 import_trace(c,folder)
                 from cpu_limits import try_import_cpu_limits
                 try_import_cpu_limits(c,folder)
-        check_room(ROOT)
+        check_room(root)
         import_windows(c)
-        import_polls(c,SOURCE)
+        import_polls(c,source)
         from r17_row_events import import_rows
-        import_rows(c, ROOT/"r17-row-spool")
+        import_rows(c, root/"r17-row-spool")
         # Optional exporter failure must not invalidate committed base telemetry.
-        if (ROOT/"acoustic-import.enabled").is_file():
+        if (root/"acoustic-import.enabled").is_file():
             try:
                 from acoustic_ingest import import_optional
-                import_optional(c, ROOT)
+                import_optional(c, root)
             except Exception as exc:
                 print("ACOUSTIC_DEGRADED", str(exc)[:200], flush=True)
         c.execute("checkpoint")
