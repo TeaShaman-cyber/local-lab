@@ -11,7 +11,7 @@ SELECT a.timestamp_ns,a.first_utc_ns,a.second,a.levels_dbfs,a.tones,
     max(p.tach_rpm) AS matched_max_rpm,max(p.hottest) FILTER (WHERE p.cpu_valid=1) AS max_cpu
 FROM acoustic_seconds a LEFT JOIN fan_rpm_candidates p
     ON p.wall_ns // 1000000000 = a.timestamp_ns // 1000000000
-WHERE a.schema_version=2 AND (a.levels_dbfs[3]>=-70.6 OR a.levels_dbfs[4]>=-70.9 OR a.levels_dbfs[5]>=-70.0)
+WHERE a.schema_version in (2,3) AND (a.levels_dbfs[3]>=-70.6 OR a.levels_dbfs[4]>=-70.9 OR a.levels_dbfs[5]>=-70.0)
 GROUP BY ALL
 """
 EMPTY = """
@@ -50,7 +50,7 @@ def install(c):
     ).fetchone()[0]
     c.execute(ACOUSTIC if available else EMPTY)
     coverage = (
-        "SELECT count(*) AS observed_seconds FROM acoustic_seconds WHERE schema_version=2"
+        "SELECT count(*) AS observed_seconds FROM acoustic_seconds WHERE schema_version in (2,3)"
         if available
         else "SELECT 0::BIGINT AS observed_seconds"
     )

@@ -79,3 +79,19 @@ A missing receipt is not proof of uninterrupted recording (process kill,
 sleep, journal cap or disk failure may prevent writing). Do not erase
 or replace historical gaps based on these records. The optional warehouse
 import is unchanged; this journal is a local sidecar.
+
+### Low-frequency spectral candidates (schema 3)
+
+The continuous collector adds up to eight 15–999 Hz local spectral maxima
+per complete second, using a one-second Hann window (1 Hz bin spacing), a
+minimum bin power of 1e-14 and local prominence of at least 8 dB. These are
+candidate lines, not RPM estimates; mains hum, speech, structural resonances
+and harmonic ambiguity are possible. No signal is represented by an empty
+low-peak list, not by zero RPM. The first three `tones` triples and all five
+band levels retain schema 2 semantics; additional triples are the low peaks
+in descending level order. Schema 2/3 share the same bounded spool directory;
+a timestamp cannot be reimported with a different version/content. Existing
+schema 1/2 records are unchanged. Importer must be updated before collector;
+rollback preserves schema 3 files for later ingestion. No extra microphone,
+raw waveform, full spectrum or separate database writer. The prior expiry,
+endpoint, contention and storage boundaries are unchanged.

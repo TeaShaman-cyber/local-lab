@@ -74,6 +74,7 @@ jobs:
           set -euo pipefail
           pip install --quiet \
             "pytest==9.2.0" \
+            "numpy==2.3.5" \
             "duckdb==1.5.5" \
             "pyarrow==26.0.1" \
             "ruff==0.17.3" \

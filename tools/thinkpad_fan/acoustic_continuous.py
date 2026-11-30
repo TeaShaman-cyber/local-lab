@@ -96,7 +96,7 @@ def write_block(root, base, samples, rate, first, before, after, qpc, metadata, 
     from acoustic_periodic import atomic_json
 
     storage_gate(root, base)
-    result = features(samples, rate, first, cover_tail=True)
+    result = features(samples, rate, first, cover_tail=True, rotor_peaks=True)
     result["gap_ns"] = first - last if last else None
     result["clock"] = {"before": before, "after": after, "first_qpc_ns": qpc}
     result["capture_quality"] = {**metadata, "continuous": True, "fft_tail_covered": True}
