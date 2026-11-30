@@ -265,3 +265,26 @@ only observed version-zero method and thermal fields, retaining raw units
 and nulls for unknown versions. No inference of EC ownership from AML
 activity or absence of events. Revert the task action to the prior
 import-only wrapper to stop capture; retain historical ETL and DB rows.
+
+### Shared ACPI capture summary (#353)
+
+Use the existing warehouse venv on either Windows host while the writer is idle:
+
+```powershell
+python acpi_summary.py D:/theseus-hardware/hardware.duckdb --limit 10
+```
+
+For E490 substitute `C:/Theseus/E490/warehouse/hardware.duckdb`. The tool is
+read-only, limits selection to 1–64 recent capture batches, and works from the
+original `events` table rather than requiring the newer `acpi_activity` view.
+It counts version-0 Kernel-Acpi method start/end (ID 7), frequency records
+(ID 23, not additional invocations) and unexpected GPE register/mask (ID 2).
+Only ACPI-shaped names and bounded numeric fields are selected from payloads;
+no raw JSON, XML, process/thread IDs or hardware access. Each capture retains
+its SHA, time span, profile/mode, reported loss and provider record count.
+Empty provider records are not a measured zero rate. Circular captures and
+reported losses limit coverage; profiles can differ. The summary does not
+establish physical interrupt counts, CPU time, or GPE routing. A lock error
+means retry after the current writer completes; do not stop the collector.
+No scheduled or cloud export is enabled by this tool. Rollback: remove the
+standalone report; existing collection, database and controls are unchanged.
