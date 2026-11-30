@@ -1,0 +1,23 @@
+name: firmware-warehouse
+on:
+  pull_request:
+    paths:
+      - 'tools/firmware_warehouse/**'
+      - '.github/workflows/firmware-warehouse.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install --require-hashes --only-binary=:all: -r tools/firmware_warehouse/requirements.txt
+      - run: ruff check tools/firmware_warehouse
+      - run: python -m pytest tools/firmware_warehouse -q
