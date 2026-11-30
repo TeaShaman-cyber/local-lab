@@ -245,3 +245,23 @@ or enable the sampler until independent review and a supervised matching
 Windows pilot have verified page restoration, acquisition time and impact
 on existing Smart polling. Tests use fake port/transport and real DuckDB;
 the original firmware replay is separate evidence, not a native-driver test.
+
+## E490 passive ACPI ETW (#348)
+
+The existing E490 scheduled warehouse job can invoke
+`e490_warehouse.py --root C:/Theseus/E490 --seconds 30` instead of its
+import-only wrapper. The job uses the existing isolated venv (pyetwkit 3.2.0,
+DuckDB 1.5.5 and PyArrow 26.0.1). The existing five-minute schedule is
+unchanged: 30 seconds is sampled coverage, not continuous. Base event log
+and TPFan import commits before optional capture. The dedicated
+TheseusE490AcpiWarehouse ETW session uses only Kernel-Acpi diagnostic and
+thermal keywords, 16 MiB circular ETL, no EC or MSR reads. Existing
+warehouse storage caps apply. Segments and anchors live under acpi-etl;
+a failed capture/import leaves its evidence intact and reports DEGRADED
+without discarding base telemetry. Inspect an incomplete segment or active
+session before recovery, never automatically stop another writer.
+The events table retains the full decoded payload; acpi_activity extracts
+only observed version-zero method and thermal fields, retaining raw units
+and nulls for unknown versions. No inference of EC ownership from AML
+activity or absence of events. Revert the task action to the prior
+import-only wrapper to stop capture; retain historical ETL and DB rows.
