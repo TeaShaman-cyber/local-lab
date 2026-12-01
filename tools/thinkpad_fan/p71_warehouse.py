@@ -33,7 +33,7 @@ def read_snapshot(path):
     return data[:data.rfind(b"\n")+1]
 
 
-def import_logs(c, source):
+def import_logs(c, source, *, observed=None):
     added = 0
     for name in FILES:
         path = source/name
@@ -42,6 +42,8 @@ def import_logs(c, source):
         data = read_snapshot(path)
         if not data:
             continue
+        if observed is not None:
+            observed.add(name)
         sha = hashlib.sha256(data).hexdigest()
         added += len(c.execute(
             "insert into fan_file_snapshots values (?,?,?,?,?) on conflict do nothing returning sha",
@@ -51,9 +53,10 @@ def import_logs(c, source):
 
 def collect(root, source, seconds):
     h.check_room(root)
+    observed = set()
     with h.connect(root) as c:
         init(c)
-        before = import_logs(c,source)
+        before = import_logs(c,source,observed=observed)
     result = {"result":"OK","new_snapshots":before,"etw_requested":seconds}
     if seconds:
         try:
@@ -66,10 +69,11 @@ def collect(root, source, seconds):
             result.update(result="DEGRADED", capture_error=str(exc)[:300])
     with h.connect(root) as c:
         h.check_room(root)
-        result["new_snapshots"] += import_logs(c,source)
+        result["new_snapshots"] += import_logs(c,source,observed=observed)
         c.execute("checkpoint")
         result["snapshots"] = c.execute("select count(*) from fan_file_snapshots").fetchone()[0]
-    if not result["snapshots"]:
+    result["current_files_observed"] = len(observed)
+    if not observed:
         result["result"] = "DEGRADED"
         result["log_error"] = "No complete lines from the named TPFan files"
     return result

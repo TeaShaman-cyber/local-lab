@@ -149,3 +149,20 @@ def test_csv_rejects_bad_shape_range_and_text():
            b"12:00:00; 55; 1/2; 256; 55;\n"
            b"12:00:00; 55; 1/2; 1; -129;\n")
     assert list(p.safe_csv(raw)) == []
+
+
+def test_historical_snapshots_do_not_mask_missing_current_source(tmp_path, monkeypatch):
+    root = tmp_path / "db"
+    root.mkdir()
+    log = tmp_path / "TPFanControl.log"
+    log.write_bytes(b"data\n")
+    monkeypatch.setattr(p.h, "check_room", lambda _: None)
+    assert p.collect(root,tmp_path,0)["result"] == "OK"
+    duplicate = p.collect(root,tmp_path,0)
+    assert duplicate["result"] == "OK"
+    assert duplicate["new_snapshots"] == 0
+    log.unlink()
+    stale = p.collect(root,tmp_path,0)
+    assert stale["result"] == "DEGRADED"
+    assert stale["snapshots"] == 1
+    assert stale["current_files_observed"] == 0
