@@ -83,3 +83,69 @@ def test_locale_clock_and_numeric_allowlist():
            b"13:05:05 AM; 55; 1000/1100; 1; 55;\n"
            b"7:75:01 AM; 55; 1000/1100; 1; 55;\n")
     assert [r[1] for r in p.safe_csv(raw)] == ["7:05:01 AM","7:05:02 PM","23:05:03"]
+
+
+def test_cli_collect_and_share(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "TPFanControl_csv.txt").write_bytes(b"7:05:01 AM; 55; 1000/1100; 1; 55;\n")
+    root = tmp_path / "db"
+    monkeypatch.setattr(p.h, "check_room", lambda _: None)
+    monkeypatch.setattr("sys.argv", ["p71", "--source", str(source), "--output", str(root), "--seconds", "0"])
+    assert p.main() == 0
+    assert '"result": "OK"' in capsys.readouterr().out
+    target = tmp_path / "share.duckdb"
+    monkeypatch.setattr("sys.argv", ["p71", "--output", str(root), "--share", str(target)])
+    assert p.main() == 0
+    assert target.is_file()
+
+
+@pytest.mark.parametrize("args", [
+    [], ["--output", "db"], ["--source", "absent", "--output", "db"],
+    ["--source", ".", "--output", ".", "--seconds", "241"],
+    ["--source", ".", "--output", ".", "--seconds", "0"],
+])
+def test_cli_rejects_invalid_arguments(args, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["p71", *args])
+    with pytest.raises(SystemExit) as exc:
+        p.main()
+    assert exc.value.code == 2
+
+
+def test_collect_empty_is_degraded(tmp_path, monkeypatch):
+    root = tmp_path / "db"
+    root.mkdir()
+    (tmp_path / "TPFanControl.log").write_bytes(b"partial")
+    monkeypatch.setattr(p.h, "check_room", lambda _: None)
+    result = p.collect(root, tmp_path, 0)
+    assert result["result"] == "DEGRADED"
+    assert result["snapshots"] == 0
+    assert "log_error" in result
+
+
+def test_successful_acpi_path_is_passive(tmp_path, monkeypatch):
+    root = tmp_path / "db"
+    root.mkdir()
+    (tmp_path / "TPFanControl.log").write_bytes(b"data\n")
+    calls = []
+    folder = root / "segment-test"
+    def capture(r, seconds, *, acpi_only):
+        calls.append((r, seconds, acpi_only))
+        return folder
+    def import_trace(c, observed, *, mode):
+        assert observed == folder
+        assert mode == "acpi-only/circular16MiB"
+        assert c.execute("select count(*) from fan_file_snapshots").fetchone() == (1,)
+    monkeypatch.setattr(p.h, "check_room", lambda _: None)
+    monkeypatch.setattr(p.h, "capture", capture)
+    monkeypatch.setattr(p.h, "import_trace", import_trace)
+    assert p.collect(root,tmp_path,60)["capture"] == folder.name
+    assert calls == [(root,60,True)]
+
+
+def test_csv_rejects_bad_shape_range_and_text():
+    raw = (b"\n12:00:00; 55;\n12:00:00; 55; x/2; 1; 55;\n"
+           b"12:00:00; 55; 65536/2; 1; 55;\n"
+           b"12:00:00; 55; 1/2; 256; 55;\n"
+           b"12:00:00; 55; 1/2; 1; -129;\n")
+    assert list(p.safe_csv(raw)) == []

@@ -154,15 +154,17 @@ def main():
         print("Native imports OK", duckdb.__version__, pyarrow.__version__, EtlReader.__name__)
         return 0
     if args.output is None:
-        parser.error("--output is required")
+        return parser.error("--output is required")
     if args.share is not None:
         share(args.output,args.share)
         print("Export created locally; inspect before sharing",flush=True)
         return 0
-    if not 0 <= args.seconds <= 240 or args.source is None or not args.source.is_dir():
-        parser.error("source must exist and seconds must be 0..240")
+    if args.source is None:
+        return parser.error("--source is required for collection")
+    if not 0 <= args.seconds <= 240 or not args.source.is_dir():
+        return parser.error("source must exist and seconds must be 0..240")
     if args.source.resolve() == args.output.resolve():
-        parser.error("use a separate output directory")
+        return parser.error("use a separate output directory")
     args.output.mkdir(parents=True,exist_ok=True)
     result = collect(args.output,args.source,args.seconds)
     print(json.dumps(result),flush=True)
