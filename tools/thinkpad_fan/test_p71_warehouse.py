@@ -73,3 +73,13 @@ def test_share_contains_only_allowlisted_data(tmp_path):
             ("12:00:00",1000,1100,1)]
     with pytest.raises(FileExistsError):
         p.share(root,target)
+
+
+def test_locale_clock_and_numeric_allowlist():
+    raw = (b"7:05:01 AM; 55; 1000/1100; 1; 55;\n"
+           b"7:05:02 PM; 55; 1000/1100; 1; 55;\n"
+           b"23:05:03; 55; 1000/1100; 1; 55;\n"
+           b"27:05:04; 55; 1000/1100; 1; 55;\n"
+           b"13:05:05 AM; 55; 1000/1100; 1; 55;\n"
+           b"7:75:01 AM; 55; 1000/1100; 1; 55;\n")
+    assert [r[1] for r in p.safe_csv(raw)] == ["7:05:01 AM","7:05:02 PM","23:05:03"]

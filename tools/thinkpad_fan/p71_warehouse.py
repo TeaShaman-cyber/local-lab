@@ -75,12 +75,22 @@ def collect(root, source, seconds):
     return result
 
 
+def valid_clock(value):
+    match = re.fullmatch(r"([0-9]{1,2}):([0-9]{2}):([0-9]{2})(?: ([AP]M))?",value)
+    if not match:
+        return False
+    hour,minute,second = map(int,match.group(1,2,3))
+    return minute < 60 and second < 60 and (
+        1 <= hour <= 12 if match.group(4) else hour < 24)
+
+
+
 def safe_csv(data):
     # Upstream CSV reports displayed (possibly retained) RPM, NOT raw tach.
     # Local time-of-day lacks date/zone; do not fabricate UTC.
     for index,line in enumerate(data.splitlines()):
         fields = [v.strip() for v in line.decode("ascii",errors="replace").split(";")]
-        if not fields or not re.fullmatch(r"[0-9]{1,2}:[0-9]{2}:[0-9]{2}",fields[0]):
+        if not fields or not valid_clock(fields[0]):
             continue
         if fields[-1] == "":
             fields.pop()
@@ -111,10 +121,16 @@ def share(root,target):
                 clock varchar, fan1_rpm_reported integer, fan2_rpm_reported integer,
                 level_reported integer, switch_temp_reported integer, sensors_reported integer[])""")
             dest.execute("create table acpi_summary(report json)")
-            for name,sha,data in source.execute(
+            cursor = source.execute(
                     "select filename,sha,data from fan_file_snapshots where filename in (?,?)",
-                    list(FILES[1:])).fetchall():
+                    list(FILES[1:]))
+            total = 0
+            while batch := cursor.fetchmany(1):
+                name,sha,data = batch[0]
                 rows = [(sha,name,*row) for row in safe_csv(data)]
+                total += len(rows)
+                if total > 500000:
+                    raise ValueError("CSV export exceeds 500000-row bound")
                 if rows:
                     dest.executemany("insert into fan_csv values (?,?,?,?,?,?,?,?,?)",rows)
             dest.execute("insert into acpi_summary values (?)",[json.dumps(summarize(source,64))])
