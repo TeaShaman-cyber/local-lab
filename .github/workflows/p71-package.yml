@@ -1,0 +1,68 @@
+name: P71 passive Windows package
+on:
+  pull_request:
+    paths:
+      - 'tools/thinkpad_fan/**'
+      - '.github/workflows/p71-package.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Install build dependencies and verify source
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_SHA) { throw 'source mismatch' }
+          python -m pip install --only-binary=:all: duckdb==1.5.5 pyarrow==26.0.1 pyetwkit==3.2.0 pyinstaller==6.16.0 pytest==9.2.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest tools/thinkpad_fan/test_p71_warehouse.py -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build portable x64 executable
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --name P71Warehouse --paths tools/thinkpad_fan --collect-all pyetwkit --collect-all duckdb --collect-all pyarrow --exclude-module cpu_limits_windows --exclude-module r17_row_windows --add-data "tools/thinkpad_fan/hardware_providers_e490.txt;." tools/thinkpad_fan/p71_warehouse.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item tools/thinkpad_fan/p71-package/README.md dist/P71Warehouse/README.md
+          $info = @("source_sha=$(git rev-parse HEAD)", "runner=$env:ImageVersion", "python=$(python --version)")
+          $info += python -m pip freeze --all
+          $info | Set-Content dist/P71Warehouse/build-info.txt -Encoding utf8
+          python -c "import importlib.metadata as m,pathlib,shutil; root=pathlib.Path('dist/P71Warehouse/third-party-notices'); root.mkdir(); [(shutil.copyfile(d.locate_file(f), root/(d.metadata['Name']+'-'+str(f).replace('/','_').replace('\\','_')))) for d in m.distributions() for f in (d.files or []) if f.name.lower().startswith(('license','copying','notice')) and d.locate_file(f).is_file()]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test packaged executable without hardware
+        run: |
+          $exe = Resolve-Path dist/P71Warehouse/P71Warehouse.exe
+          & $exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/p71-source" | Out-Null
+          '12:00:00; 55; 1000/1100; 1; 55;' | Set-Content "$env:RUNNER_TEMP/p71-source/TPFanControl_csv.txt" -Encoding ascii
+          & $exe --source "$env:RUNNER_TEMP/p71-source" --output "$env:RUNNER_TEMP/p71-db" --seconds 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe --output "$env:RUNNER_TEMP/p71-db" --share "$env:RUNNER_TEMP/p71-share.duckdb"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import duckdb,os; c=duckdb.connect(os.path.join(os.environ['RUNNER_TEMP'],'p71-share.duckdb'),read_only=True); assert c.execute('select fan1_rpm_reported,fan2_rpm_reported from fan_csv').fetchall()==[(1000,1100)]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package exact tested distribution
+        run: |
+          $zip = "P71Warehouse-windows-x64.zip"
+          Compress-Archive -Path dist/P71Warehouse -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zip" | Set-Content SHA256SUMS -Encoding ascii
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: P71Warehouse-windows-x64
+          path: |
+            P71Warehouse-windows-x64.zip
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
