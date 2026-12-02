@@ -16,7 +16,7 @@ services:
       ports: [8888, 9999, 1455]
       containers: [hindsight-api]
       volumes: [theseus-hindsight-pg0-v2, theseus-hindsight-hf-cache, theseus-hindsight-chatgpt-auth]
-    monitoring: Grafana Cloud — container_* метрики через docker-exporter (INFRA-004), логи через Alloy
+    monitoring: Grafana Cloud — container_* метрики через docker-exporter (INFRA-004), логи через Alloy (INFRA-028)
     check: python tools/hindsight_api.py health
     notes: pg0 живёт в named volume, не в bind-mount — bind-вариант дал root-owned каталог, и postgres не инициализировался
 
@@ -75,7 +75,7 @@ services:
       config: C:/Apps/OhmGraphite/OhmGraphite.exe.config
       service: OhmGraphite
       endpoint: "127.0.0.1:4445/metrics"
-    monitoring: Grafana Cloud — scrape через Alloy, затем remote_write
+    monitoring: Grafana Cloud — scrape через Alloy (INFRA-028), затем remote_write
     check: sc query OhmGraphite
     notes: нужен потому, что windows_exporter отдаёт статическую номинальную частоту (1801 MHz), и троттлинг по нему не выводится
 
@@ -700,7 +700,8 @@ services:
       script: E:/local-lab/tools/thinkpad_fan/snapshot.py
       source: E:/tpfan-qa/f4212a7-full-poll
       spool: E:/tpfan-qa/telemetry/spool
-      config: E:/local-lab/infra/monitoring/alloy/config.alloy
+      config: infra/monitoring/alloy/config.alloy
+      collector: INFRA-028
     monitoring: 'Grafana Cloud Loki, job=tpfan, samples_snapshot and events_snapshot'
     check: 'schtasks /Query /TN "Theseus TPFan Snapshot" /FO LIST /V'
     docs: docs/reference/observability/grafana-host-monitoring.md
@@ -722,6 +723,52 @@ services:
     check: 'schtasks /Query /TN "Theseus Hardware Warehouse" /FO LIST /V'
     docs: docs/reference/observability/grafana-host-monitoring.md
     notes: 'Interactive token, 240s per 5min, no wake, no packet capture. Pause at budget/reserve, retain evidence. Not gapless.'
+
+  - id: INFRA-028
+    name: alloy-linux
+    criticality: P2
+    role: Linux collector for host, Hermes, Docker and TPFan telemetry
+    status: active
+    kind: docker-compose
+    location:
+      compose: infra/compose/alloy/docker-compose.yml
+      template: infra/monitoring/alloy/config.alloy
+      renderer: tools/contracts/render_alloy_linux.py
+      runtime_root: D:/theseus-monitoring/alloy-linux-candidate/source-ced8693
+      runtime_config: config-cutover.alloy
+      env_file: D:/theseus-monitoring/alloy.env
+      containers: [theseus-alloy-linux]
+      volumes: [theseus-alloy-linux-state]
+      network: docker-proxy-lattice_default
+      endpoint: http://127.0.0.1:12346
+    monitoring: Grafana Cloud Loki and Prometheus; local /metrics and /-/ready
+    check: docker inspect theseus-alloy-linux
+    docs: infra/compose/alloy/README.md
+    notes: >-
+      2026-11-29 cutover observed. External state volume; restart unless-stopped.
+      Old Windows Alloy stopped/manual; retain config for credential readers and rollback.
+      Runtime profile hash recorded in issue 330; new metered profile pending review/deployment.
+      No raw Docker socket. Full raw research files remain local; expired Docker logs
+      filtered only from cloud delivery. Hermes OTLP and Docker OTel remain independent.
+
+  - id: INFRA-029
+    name: windows-exporter
+    criticality: P2
+    role: Windows-native performance counters and provider textfile metrics for INFRA-028
+    status: active
+    kind: windows-service
+    location:
+      service: windows_exporter
+      executable: D:/theseus-monitoring/alloy-linux-candidate/windows_exporter-0.31.3-amd64.exe
+      config: infra/compose/alloy/windows-exporter.yml
+      endpoint: http://127.0.0.1:9182/metrics
+    monitoring: INFRA-028 scrape host.docker.internal:9182, job=integrations/windows
+    check: Get-Service windows_exporter
+    docs: infra/compose/alloy/README.md
+    notes: >-
+      Running/Automatic verified 2026-11-29. Loopback only; Docker reachability verified.
+      Native release SHA256 and upstream signer certificate verified; no trust store change.
+      All 117 metric names matched embedded exporter; full label/value parity not established.
 
 # Признак продового/тестового — RULE-009 в infrastructure.md.
 test_stands:

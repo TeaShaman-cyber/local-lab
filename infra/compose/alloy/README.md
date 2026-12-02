@@ -1,7 +1,7 @@
-# Alloy Linux migration candidate (#330)
+# Alloy Linux deployment (#330, #299)
 
-**Not deployed.** Windows Alloy remains the active writer. This Compose profile
-is intentionally opt-in and has no automatic restart until acceptance. It
+**Live since 2026-11-29:** Linux Alloy is the active writer. Windows Alloy is stopped/manual. This Compose profile
+is intentionally opt-in; after activation it uses restart: unless-stopped. It
 does not replace Hermes OTLP/Tempo, OhmGraphite, the independent Docker OTel
 collector, or the local hardware warehouse.
 
@@ -13,8 +13,8 @@ collector, or the local hardware warehouse.
 - Native windows_exporter v0.31.3 matches the embedded collector dependency
   observed in the Alloy profile. Official standalone amd64 EXE asset
   SHA256 a442b04096b16ee76300115604f739e9a3a2d482e2cbb308b0a141b5fd034631
-  (22,472,632 bytes). Verify official release and Authenticode before service
-  installation; no broadened firewall rule or listener. The candidate YAML
+  (22,472,632 bytes). Verify release digest and upstream signer certificate before service
+  installation (self-signed, no trust-store modification); no broadened firewall rule or listener. The candidate YAML
   retains the nine collectors, textfile directory and process filter.
 - Docker probe on spoklad using cached Python image, no pulls: OHM
   host.docker.internal:4445 and Docker proxy :2375 returned 200. Hermes and
@@ -57,9 +57,9 @@ scripts until their credential route is migrated separately.
    4,462 recorded TPFan offsets reached EOF, 68 remained behind by
    1,574,623 bytes. These are moving read checkpoints, NOT Loki delivery
    receipts. Reconcile HTTP 400 errors and backlog before claiming cloud
-   completeness; retain raw logs. No age-based skipping or archive deletion.
+   completeness; retain raw logs. No age-based skipping of TPFan or archive deletion.
    Snapshot filenames are also producer checkpoints; never move them
-   independently of that contract. The candidate only slows discovery
+   independently of that contract. The file watcher slows discovery
    to 60s and immutable-file polling to 30s.
 4. Quiesce exactly the old Alloy writer (not fan, warehouse, Hermes, or OTel
    services), verify stopped, preserve its complete storage/config backup,
@@ -75,7 +75,7 @@ scripts until their credential route is migrated separately.
    source, not only the Alloy ready endpoint. Measure Windows total CPU,
    WSL/container CPU, memory, file polling, request bytes, drops/retries and
    actual network use against comparable windows. Confirm reboot/autostart
-   ordering before enabling restart policy. Keep old service config/state.
+   ordering with the configured restart policy. Keep old service config/state.
 
 Rollback: stop the candidate, verify no second sender, restart the native
 service with its original configuration/state. Account for records sent by
@@ -90,3 +90,31 @@ redirected to local echo; one preexisting Hermes line was skipped using a
 migrated position, one new line was emitted with old Windows filename label
 and secret marker redacted, and archive/snapshot lines were emitted with
 their expected labels. This is not live cloud/Windows exporter parity.
+
+## Live receipt and metered profile
+
+Cutover verified in #330: Windows exporter running Automatic; Linux Alloy ready
+on localhost:12346; external state volume with 4494 migrated file positions.
+Native config/state retained. 30 components healthy, fresh Windows/OHM/self
+metrics and TPFan samples observed in Grafana. Hindsight/Honcho down while stopped.
+Docker timestamps older than seven days were rejected by Loki; only Docker
+logs older than 167h are now filtered locally in the pipeline, with explicit
+counter, no raw log deletion. First corrected 560.8s: 398670 Loki request bytes,
+860737 compressed Prometheus bytes, 0 Loki send failures, 1652 retried metric
+samples. About 8 MB/h extrapolated payload, not billed wire traffic.
+
+Next metered projection (#299): host/self/blackbox interval 60s; hardware
+OhmGraphite and Hindsight/Honcho stay 30s. Drop internal fanout bookkeeping,
+not source/alert metrics. Export encoded Loki request sum/count and compressed
+Prometheus data/metadata counters once. No raw TPFan or Hermes content sampling.
+This policy is a candidate until runtime readback confirms deployment; compare
+same-load 5-minute windows and preserve error/maintenance events.
+
+The runtime root and current config path are in INFRA-028. Use the repository
+renderer and exact pinned image, never the legacy Windows apply script for Linux.
+The external named volume must exist before Compose up; do not recreate or
+remove it. First activation is explicit (--profile cutover). For subsequent
+changes use validated in-place config reload if available or recreate only the
+Alloy container with the same state. Check /-/ready, scrape target health,
+remote counters and Grafana freshness. Keep the last-known-good rendered config
+for rollback. Reboot ordering and historical cloud completeness remain unproven.

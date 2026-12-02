@@ -6,8 +6,8 @@ Use when adding a metric, log stream, dashboard panel or alert to the Theseus la
 monitoring stack; when a collector stops delivering; or when a Grafana Cloud free-tier
 limit (10k series, 14 days retention, 50 GB logs) becomes relevant.
 
-Covers the host-metrics, container-metrics and Hermes-log pipeline: Grafana Alloy on
-Windows, OhmGraphite sensors, the OTel collector and Grafana Cloud as the single sink.
+Covers the host-metrics, container-metrics and Hermes-log pipeline: Grafana Alloy in Linux Docker (INFRA-028), native Windows Exporter (INFRA-029),
+OhmGraphite sensors, the OTel collector and Grafana Cloud as the single sink.
 Tracking issue: theseus-local-lab #51 (historical, in the archive). Canonical sources
 live in **this** repository: `infra/monitoring/alloy/config.alloy` and
 `infra/compose/docker-exporter/docker-compose.yml` (registered in
@@ -18,8 +18,8 @@ live in **this** repository: `infra/monitoring/alloy/config.alloy` and
 
 | Signal | Collector | Sink |
 |---|---|---|
-| Host cpu/mem/disk/net/process | Alloy `prometheus.exporter.windows` | Prometheus remote_write |
-| Real CPU clock, per-core temp, watts | OhmGraphite 0.38 + PawnIO (MSR) | scraped on `127.0.0.1:4445` |
+| Host cpu/mem/disk/net/process | Windows Exporter service via `host.docker.internal:9182` | Prometheus remote_write |
+| Real CPU clock, per-core temp, watts | OhmGraphite 0.38 + PawnIO (MSR) | scraped via `host.docker.internal:4445` |
 | Latency probes (ICMP + HTTPS) | Alloy `prometheus.exporter.blackbox` + `blackbox.yml` | remote_write |
 | Containers | otelcol-contrib `docker_stats` via read-only socket proxy | prometheusremotewrite |
 | Container logs | Alloy `loki.source.docker` via the same read-only proxy | Loki push (`job="docker"`) |
@@ -62,21 +62,16 @@ access-policy tokens are not Grafana API credentials. Prove it against the push 
 a `400 decompress snappy: corrupt input` from remote_write means auth PASSED and only the
 payload format was wrong. Never conclude "the token is broken" from the API 401 alone.
 
-## Deploy procedure (Windows, needs elevation)
+## Deploy procedure (Linux Docker, #330)
 
-1. Edit the scratch working copy of the Alloy config (it holds the real endpoint/token)
-   and validate with `alloy-windows-amd64.exe fmt <file>` — never deploy unvalidated.
-2. Apply it with `curl -X POST http://127.0.0.1:12345/-/reload` (expect 200). Alloy
-   re-reads its config in place — no service restart, no elevation, no dropped scrape.
-   Fall back to an elevated restart (`Start-Process -Verb RunAs`, operator approves UAC)
-   only when the reload endpoint is disabled.
-3. Confirm the new components exist before trusting the change:
-   `curl -s http://127.0.0.1:12345/api/v0/web/components` and check the count rose and
-   the expected `localID`s are present. A 200 from reload means the file parsed, not that
-   the graph changed.
-3. Regenerate the repo copy with placeholders and confirm zero real values:
-   `grep -c '<account-id>\|<host>' infra/monitoring/alloy/config.alloy` must be 0.
-4. Commit and push (own repo: routine, no per-action approval).
+Use [the versioned Compose and migration runbook](../../../infra/compose/alloy/README.md)
+and INFRA-028/029 in `infra/registry.yaml`. The canonical renderer projects the
+legacy Windows template into a Linux configuration with env-based credentials.
+The Windows service stays stopped/manual; its old config is retained for legacy
+credential readers and rollback. Validate with the pinned Linux image, deploy
+only one writer, keep the external state volume, and verify localhost:12346
+`/-/ready`, component targets, delivery counters and cloud freshness.
+Do not apply Windows service reload/restart instructions to the Linux collector.
 
 ## Container logs (Docker Desktop)
 
@@ -138,7 +133,7 @@ service whose failure nobody noticed shows up here within minutes, so read
   Put module lists in a separate file and use `config_file`.
 - **`stage.metrics` names get the `loki_process_custom_` prefix** unless `prefix = ""`;
   panels must use the prefixed name or the config must override it.
-- **Derived metrics exist only on Alloy's own `/metrics`** (`127.0.0.1:12345`). Without an
+- **Derived metrics exist only on Alloy's own `/metrics`** (`127.0.0.1:12346` on Windows; 12345 inside Docker). Without an
   extra `prometheus.scrape "alloy_self"` they never reach Grafana Cloud.
 - **`discovery.relabel` labeldrop does not drop metric labels** (it relabels targets).
   Use `write_relabel_config` inside `prometheus.remote_write.endpoint`. Measured:
@@ -289,8 +284,8 @@ retention/quotas still apply. A live file not advancing or a missing new
 snapshot is a collection gap, not a zero RPM measurement.
 
 Check the task result and spool mtime, Alloy component health, and actual
-Loki rows. The repo template must match the installed config via
-`python tools/contracts/check_alloy_projection.py`. Rollback is to
+Loki rows. The Linux renderer output must match the running container config byte-for-byte
+(without printing credentials); the old Windows template checker is historical. Rollback is to
 remove only the tpfan_archive/tpfan_snapshot blocks, validate and reload,
 then disable the named task; never restart TPFan as part of telemetry.
 

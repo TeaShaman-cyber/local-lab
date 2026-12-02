@@ -62,3 +62,31 @@ def test_positions_reject_unknown_path():
 """
     with pytest.raises(ValueError, match="outside"):
         migrate_file_positions(source, "hermes_logs")
+
+
+def test_docker_retention_guard_is_scoped():
+    result = project_config(TEMPLATE.read_text(encoding='utf-8'))
+    guard = '  stage.drop {\n    older_than = "167h"\n    drop_counter_reason = "docker_outside_loki_window"\n  }'
+    assert result.count(guard) == 1
+    assert 'loki.process "container_logs" {\n' + guard in result
+
+
+def test_main_compose_preserves_cutover_volume_and_restart():
+    compose = TEMPLATE.parents[2] / 'compose/alloy/docker-compose.yml'
+    data = yaml.safe_load(compose.read_text(encoding='utf-8'))
+    assert data['services']['alloy']['profiles'] == ['cutover']
+    assert data['services']['alloy']['restart'] == 'unless-stopped'
+    assert data['volumes']['state'] == {'name': 'theseus-alloy-linux-state', 'external': True}
+
+
+def test_metered_projection_keeps_fast_hardware_and_reduces_housekeeping():
+    import re
+
+    result = project_config(TEMPLATE.read_text(encoding='utf-8'))
+    for job, seconds in {'host': 60, 'alloy_self': 60, 'probes': 60,
+                         'ohmgraphite': 30, 'hindsight_api': 30, 'honcho_api': 30}.items():
+        block = re.search(r'(?ms)^prometheus\.scrape "' + job + r'" \{.*?^\}', result)
+        assert block and f'scrape_interval = "{seconds}s"' in block.group()
+    assert 'alloy_fanout_mapping_store_.*' in result
+    assert 'loki_write_request_size_bytes_sum' in result
+    assert 'loki_write_request_size_bytes_count' in result
