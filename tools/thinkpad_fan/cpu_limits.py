@@ -111,20 +111,7 @@ def init_cpu_limits(c):
         sha varchar primary key, segment varchar unique, status varchar, n integer)""")
 
 
-def import_cpu_limits(c, folder, *, before_write=None):
-    path = folder / "cpu-limits.json"
-    if not path.is_file():
-        return
-    if path.stat().st_size > 1024**2:
-        raise ValueError("CPU telemetry exceeds bound")
-    raw = path.read_bytes()
-    sha = hashlib.sha256(raw).hexdigest()
-    init_cpu_limits(c)
-    prior = c.execute("select sha from cpu_limit_batches where segment=?", [folder.name]).fetchone()
-    if prior:
-        if prior[0] != sha:
-            raise ValueError("conflicting CPU batch")
-        return
+def decode_batch(raw, sha):
     batch = json.loads(raw)
     samples = batch["samples"]
     status = batch["status"]
@@ -160,6 +147,24 @@ def import_cpu_limits(c, folder, *, before_write=None):
                 *d.values(),
             )
         )
+    return status, rows, mmio_rows
+
+
+def import_cpu_limits(c, folder, *, before_write=None):
+    path = folder / "cpu-limits.json"
+    if not path.is_file():
+        return
+    if path.stat().st_size > 1024**2:
+        raise ValueError("CPU telemetry exceeds bound")
+    raw = path.read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    init_cpu_limits(c)
+    prior = c.execute("select sha from cpu_limit_batches where segment=?", [folder.name]).fetchone()
+    if prior:
+        if prior[0] != sha:
+            raise ValueError("conflicting CPU batch")
+        return
+    status, rows, mmio_rows = decode_batch(raw, sha)
     if before_write is not None:
         before_write()
     c.execute("begin")
