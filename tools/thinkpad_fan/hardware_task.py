@@ -1,4 +1,5 @@
 """Install the bounded interactive hardware warehouse task on its Windows host."""
+import argparse
 import datetime as dt
 import struct
 import subprocess
@@ -11,7 +12,7 @@ SOURCE = Path("E:/local-lab/tools/thinkpad_fan")
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 ET.register_namespace("", NS)
 
-def task_xml(sid, start):
+def task_xml(sid, start, *, source=SOURCE, mirror_thermal=False):
     def q(name):
         return f"{{{NS}}}{name}"
     task = ET.Element(q("Task"), version="1.4")
@@ -45,7 +46,7 @@ def task_xml(sid, start):
         add(settings,name,value)
     action = add(add(task,"Actions",Context="Author"),"Exec")
     add(action,"Command",str(ROOT/"venv/Scripts/pythonw.exe"))
-    add(action,"Arguments",f'"{SOURCE/"hardware_warehouse.py"}" --seconds 240')
+    add(action,"Arguments",f'"{source/"hardware_warehouse.py"}" --seconds 240' + (" --mirror-thermal" if mirror_thermal else ""))
     add(action,"WorkingDirectory",str(ROOT))
     return ET.tostring(task,encoding="utf-16",xml_declaration=True)
 
@@ -54,8 +55,15 @@ def gui_subsystem(path):
     pe=struct.unpack_from("<I",data,0x3c)[0]
     return data[pe:pe+4]==b"PE\0\0" and struct.unpack_from("<H",data,pe+24+68)[0]==2
 
-def main():
+def main(argv=None):
     import csv
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, default=SOURCE)
+    parser.add_argument("--mirror-thermal", action="store_true")
+    args = parser.parse_args(argv)
+    if not args.source.is_absolute() or not (args.source / "hardware_warehouse.py").is_file():
+        raise ValueError("select an existing absolute release directory")
     if not gui_subsystem(ROOT/"venv/Scripts/pythonw.exe"):
         raise RuntimeError("pythonw is not a GUI subsystem executable")
     if subprocess.run(["schtasks","/Query","/TN",NAME],capture_output=True).returncode==0:
@@ -66,7 +74,7 @@ def main():
         raise ValueError("invalid SID")
     start=(dt.datetime.now()+dt.timedelta(minutes=1)).replace(microsecond=0).isoformat()
     path=ROOT/"task.xml"
-    path.write_bytes(task_xml(sid,start))
+    path.write_bytes(task_xml(sid,start,source=args.source,mirror_thermal=args.mirror_thermal))
     subprocess.run(["schtasks","/Create","/TN",NAME,"/XML",str(path)],check=True)
 
 if __name__=="__main__":
