@@ -201,9 +201,55 @@ def test_new_trace_import_admission(tmp_path,monkeypatch):
     monkeypatch.setattr(p,"known_traces",lambda:set())
     check=Mock()
     monkeypatch.setattr(p,"size_admission",check)
-    monkeypatch.setattr(p,"trace_batch",lambda folder,sha:{"imports":[(sha,"source",5,1)]})
+    monkeypatch.setattr(p,"compact_trace",lambda folder,sha:{"imports":[(sha,"source",5,1)]})
     send=Mock()
     monkeypatch.setattr(p,"deliver",send)
     assert p.import_traces(tmp_path)==1
-    assert send.call_args.kwargs=={"etl":True}
-    check.assert_called_once_with(True)
+    assert send.call_args.kwargs=={}
+    check.assert_called_once_with(False)
+
+
+def test_compact_trace_retains_source_receipt_not_events(monkeypatch):
+    sha="a"*64
+    batch={"events":[(sha,0,1,"p","name",7,0,0,0,0,{})],
+           "imports":[(sha,"source",100,1)],
+           "capture_batches":[(sha,1,2,0,0,"circular16MiB")],"trace_anchors":[]}
+    monkeypatch.setattr(p,"trace_batch",lambda *a:batch)
+    report={"schema":1,"captures":[{"sha":sha,"provider_records":0}]}
+    monkeypatch.setattr(p,"summarize_rows",lambda captures,events,limit:report)
+    out=p.compact_trace(None,sha)
+    assert "events" not in out
+    assert out["imports"]==batch["imports"]
+    assert out["acpi_reports"]==[(sha,1,report["captures"][0])]
+    assert "telemetry.acpi_reports" in p.transaction(out)
+
+
+def test_compact_import_ignores_full_event_relation_cap(tmp_path,monkeypatch):
+    folder=tmp_path/"etl"/"segment-1"
+    folder.mkdir(parents=True)
+    (folder/"anchors.json").touch()
+    (folder/"hardware.etl").write_bytes(b"trace")
+    monkeypatch.setattr(p,"known_traces",lambda:set())
+    monkeypatch.setattr(p,"compact_trace",lambda folder,sha:{"imports":[(sha,"source",5,1)]})
+    check=Mock()
+    monkeypatch.setattr(p,"size_admission",check)
+    send=Mock()
+    monkeypatch.setattr(p,"deliver",send)
+    assert p.import_traces(tmp_path)==1
+    check.assert_called_once_with(False)
+    assert send.call_args.kwargs=={}
+
+
+def test_mixed_acpi_reports_keep_capture_order(monkeypatch):
+    import acpi_summary as a
+    old="a"*64
+    new="b"*64
+    stored={"sha":new,"started_ns":20,"provider_records":7}
+    payload={"captures":[[new,20,30,0,0,"circular16MiB"],[old,10,19,0,0,"circular16MiB"]],
+             "events":[],"reports":[stored]}
+    monkeypatch.setattr(p.pg,"psql",lambda *a,**kw:json.dumps(payload).encode())
+    legacy={"sha":old,"provider_records":3}
+    calc=Mock(return_value={"schema":1,"captures":[legacy]})
+    monkeypatch.setattr(a,"summarize_rows",calc)
+    assert a.summarize_postgres(2)["captures"]==[stored,legacy]
+    assert calc.call_args.args[0]==[payload["captures"][1]]
