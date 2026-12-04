@@ -316,3 +316,30 @@ are preserved in [experiments/aps-direct-20261201](experiments/aps-direct-202612
 This is a non-executable research archive, not a new collector or an
 operational fan-control implementation. The standard test gate verifies
 the source hashes and reconstructs the original fake-port tests offline.
+
+### ESIF observation pilot (#370)
+
+Separate local SQLite WAL store `D:/theseus-hardware/esif-observations/observations.sqlite`.
+The existing hardware warehouse and its scheduler are unchanged. `esif_store.py`
+collects ten supported WMI ESIF/THM0 queries at five-second spacing by default,
+with an overall 58-second subprocess timeout. Collection UTC brackets are not
+sensor timestamps (source_time_ms remains NULL). Keep raw zero values and
+explicit unavailable states; ESIF suffixes are not physical sensor names.
+One transaction per complete batch. Readers may query previously committed
+batches during a write. The next batch is refused at 64 MiB total on disk and
+SQLite page count is bounded; WAL may transiently exceed the admission budget.
+No automatic deletion, cloud export, low-level hardware access, or new driver.
+
+Use the existing warehouse venv on L14. For a finite smoke test:
+`python esif_store.py --samples 3 --interval 1`.
+`python esif_task.py --register` registers one 24-hour interactive-token pilot,
+with one-minute repetition, no wake, AC power only, IgnoreNew, 1-minute execution
+limit, no daily recurrence. Existing task is never overwritten. Run from a
+pinned, reviewed source directory. Disable the task `Theseus ESIF Observation Pilot`
+to stop new collection; retain the database. If the task fails, inspect its
+LastTaskResult and the most recent committed collection before retrying.
+
+SQL example: `SELECT datetime(start_ms/1000,'unixepoch'),d1,d2,d3,thm0_dk,esif_status FROM observations ORDER BY start_ms DESC LIMIT 20;`
+Join with existing qualified warehouse records by UTC collection brackets and
+explicit time tolerance; no simultaneous sensor-conversion claim. The analytical
+join and source identity remain separate from acquisition. Raw data stays local.
