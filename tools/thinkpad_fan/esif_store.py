@@ -75,7 +75,7 @@ def connect(path):
         raise
 
 
-def record(db, capture, seq, frame):
+def frame_row(capture, seq, frame):
     start, end = frame["start_ms"], frame["end_ms"]
     values, zone = frame["esif"], frame["thm0_dk"]
     es, zs = frame["esif_status"], frame["thm0_status"]
@@ -90,8 +90,23 @@ def record(db, capture, seq, frame):
             or (zs == "ok" and not integer(zone))
             or (zs == "unavailable" and zone is not None)):
         raise ValueError("invalid source values")
-    db.execute("INSERT INTO observations VALUES(?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?)",
-               (capture, seq, start, end, es, zs, *(values if values is not None else [None]*8), zone))
+    return (capture, seq, start, end, None, es, zs, *(values if values is not None else [None]*8), zone)
+
+
+def record(db, capture, seq, frame):
+    db.execute("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               frame_row(capture, seq, frame))
+
+
+def collect_frames(samples, interval, *, timeout=58):
+    env = dict(os.environ, THESEUS_ESIF_COUNT=str(samples), THESEUS_ESIF_INTERVAL=str(interval))
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", COLLECT],
+                            capture_output=True, text=True, timeout=timeout, check=True, env=env,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    frames = json.loads(result.stdout)
+    if not isinstance(frames, list) or len(frames) != samples:
+        raise ValueError("incomplete collection")
+    return frames
 
 
 def main(argv=None):
@@ -101,13 +116,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     ROOT.mkdir(exist_ok=True, parents=True)
     path = ROOT / "observations.sqlite"
-    env = dict(os.environ, THESEUS_ESIF_COUNT=str(args.samples), THESEUS_ESIF_INTERVAL=str(args.interval))
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", COLLECT],
-                            capture_output=True, text=True, timeout=58, check=True, env=env,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    frames = json.loads(result.stdout)
-    if not isinstance(frames, list) or len(frames) != args.samples:
-        raise ValueError("incomplete collection")
+    frames = collect_frames(args.samples, args.interval)
     capture = uuid.uuid4().hex
     db = connect(path)
     try:

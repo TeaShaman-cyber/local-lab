@@ -68,3 +68,25 @@ is unchanged; existing tasks are not replaced. Select and verify the source
 revision independently before registration. The opt-in is not evidence that the
 mirror has completed. Existing-task updates retain the original XML for rollback
 and require readback of action, principal, triggers and settings.
+
+## Target: PostgreSQL only for operational SQL writes
+
+The operator selected direct source-to-PostgreSQL ingestion, not a permanent
+DuckDB-to-PostgreSQL mirror. `esif_pg.py` reuses the supported WMI collector and
+validation, sends original numeric observations directly to `telemetry.esif`,
+and never opens SQLite or DuckDB. Raw JSON batches are fsynced before delivery,
+renamed from `.pending.json` to `.json` after confirmed delivery, and preserved
+for audit/retry. Each replay keeps its original capture key; conflicting data
+still fails closed. The finite pilot retains 64 MiB archive admission cap,
+16 KiB batch bound, 51s acquisition timeout and 57s shared delivery deadline
+relative to run start. These are admission/command bounds, not a hard guarantee
+on an already-started server transaction. Pending batches survive delivery
+failure; incomplete `.tmp` files are retained for diagnosis, never replayed as
+complete. Existing SQLite is historical after cutover, not a second write path.
+Switch only the accepted existing ESIF task action to the reviewed release's
+`esif_pg.py`; retain the original task XML, expiry, principal and settings.
+The old warehouse mirror is transitional and should be disabled once its
+replacement source routes are qualified. CPU/poll/ETL/acoustic migration is
+still outstanding; preserve original evidence and old reader compatibility
+until those sources are migrated. Do not equate the ESIF cutover with complete
+warehouse migration.
