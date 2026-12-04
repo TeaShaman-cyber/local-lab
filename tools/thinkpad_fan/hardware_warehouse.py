@@ -472,25 +472,7 @@ def import_optional_acoustic(c, root):
             print("ACOUSTIC_DEGRADED", str(exc)[:200], flush=True)
 
 
-def main(argv=None, *, root=None, source=None):
-    root = ROOT if root is None else root
-    source = SOURCE if source is None else source
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--seconds",type=int,default=240)
-    p.add_argument("--import-only",action="store_true")
-    p.add_argument("--mirror-thermal",action="store_true", help="Mirror committed recent numeric data to local PostgreSQL")
-    p.add_argument("--cpu-postgres",action="store_true", help="Write raw CPU sidecars directly to PostgreSQL")
-    p.add_argument("--polls-postgres",action="store_true", help="Write raw polls and linked observations directly to PostgreSQL")
-    a=p.parse_args(argv)
-    if (a.cpu_postgres or a.polls_postgres) and a.mirror_thermal:
-        p.error("direct CPU ingestion and legacy mirror are mutually exclusive")
-    if not 1<=a.seconds<=240:
-        p.error("seconds must be 1..240")
-    check_room(root)
-    if not a.import_only:
-        capture(root,a.seconds)
-    cpu_failure = import_direct_cpu(root) if a.cpu_postgres else None
-    poll_failure = import_direct_polls(root,source) if a.polls_postgres else None
+def import_remaining_legacy(a, root, source):
     mirror_data = {}
     cutoff_ns = time.time_ns() - 3600*10**9
     check_room(root)
@@ -513,6 +495,28 @@ def main(argv=None, *, root=None, source=None):
             mirror_data = stage_thermal(c, cutoff_ns)
     if a.mirror_thermal:
         deliver_thermal(root, mirror_data, cutoff_ns)
+
+
+def main(argv=None, *, root=None, source=None):
+    root = ROOT if root is None else root
+    source = SOURCE if source is None else source
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--seconds",type=int,default=240)
+    p.add_argument("--import-only",action="store_true")
+    p.add_argument("--mirror-thermal",action="store_true", help="Mirror committed recent numeric data to local PostgreSQL")
+    p.add_argument("--cpu-postgres",action="store_true", help="Write raw CPU sidecars directly to PostgreSQL")
+    p.add_argument("--polls-postgres",action="store_true", help="Write raw polls and linked observations directly to PostgreSQL")
+    a=p.parse_args(argv)
+    if (a.cpu_postgres or a.polls_postgres) and a.mirror_thermal:
+        p.error("direct CPU ingestion and legacy mirror are mutually exclusive")
+    if not 1<=a.seconds<=240:
+        p.error("seconds must be 1..240")
+    check_room(root)
+    if not a.import_only:
+        capture(root,a.seconds)
+    cpu_failure = import_direct_cpu(root) if a.cpu_postgres else None
+    poll_failure = import_direct_polls(root,source) if a.polls_postgres else None
+    import_remaining_legacy(a, root, source)
     if cpu_failure is not None:
         raise RuntimeError("direct CPU import failed; raw sidecars retained") from cpu_failure
     if poll_failure is not None:
