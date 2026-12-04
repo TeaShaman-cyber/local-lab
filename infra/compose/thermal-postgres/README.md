@@ -130,3 +130,33 @@ existing projected poll keys and values. Then enable `--polls-postgres` beside
 poll/Smart/R17 writes, including on failure. Historical runs absent from the
 current source remain in the legacy archive; do not treat current-log replay
 as complete historical migration. Do not remove raw logs or legacy archive.
+
+## Complete direct L14 profile
+
+`hardware_warehouse.py --postgres` writes CPU, polls/Smart/R17, new ETL,
+EventLog and optional numeric acoustic summaries directly to PostgreSQL. It
+never opens the legacy DuckDB writer. The old partial flags remain for older
+releases, not a second destination. `004-remaining.sql` initializes the
+remaining schema in the same PG volume; existing volume needs one application.
+Before switching the existing task, run `remaining_pg.py --catalog-legacy`
+from a natural idle window. This one-time read-only catalog records committed
+old ETL identities in `etl_archive` (not `imports`), leaving three most recent
+captures for direct replay and comparison. Historical events stay in the
+original archive and raw ETL; no perpetual migration, deletion or completeness
+claim. Run `remaining_pg.py` for initial catchup. ETL loss/anchors and full
+JSON event content commit with import receipt, bounded 32 MiB raw, 200000
+records and 64 MiB SQL per transaction. PostgreSQL admission: existing 1 GiB
+DB size and provisional 512 MiB ETL relation limit checked before writes;
+not a hard WAL/disk quota. On cap, raw capture remains and ETL import reports
+failure; other source imports are still attempted. Long-term retention must
+be decided with measured growth, not automatic deletion. EventLog reuses the
+existing provider/channel filter, query cap and noncapped watermark. Acoustic
+reuses existing validation/enable flag, 512-file admission and commits 64-file
+groups. Preserve raw summary files; old source files absent from disk remain
+in the archive. New PostgreSQL rows are not mixed with unqualified historical
+values. Existing L14 ACPI aggregate exporter supports `l14 --limit 3 --postgres`:
+one read-only PostgreSQL statement projects bounded relevant properties, then
+the existing DuckDB aggregate runs in memory; no persistent analytical DB.
+Keep the existing least-privilege task settings, verify its access without
+changing permissions. Other device profiles unchanged. Full-direct task and
+spool XML can be reproduced with the explicit PostgreSQL flag.

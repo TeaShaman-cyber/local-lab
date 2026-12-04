@@ -80,11 +80,11 @@ def r17_batch(raw, source, spool):
     return {"r17_rows":rows,"r17_log_positions":positions}
 
 
-def transaction(batch):
+def transaction(batch, *, specs=SPECS_POLL):
     parts=["SET statement_timeout='30s'; SET lock_timeout='5s'; BEGIN;\n"]
     for table,rows in batch.items():
         if rows:
-            parts.append(cpu_pg.table_sql(table,rows,False,specs=SPECS_POLL))
+            parts.append(cpu_pg.table_sql(table,rows,False,specs=specs))
     parts.append("COMMIT;\n")
     sql="".join(parts)
     if len(sql.encode("utf-8"))>MAX_PAYLOAD:

@@ -199,17 +199,22 @@ def init(c):
             THEN try_cast(json_extract_string(event,'$.properties.Temperature') AS BIGINT) END temperature_raw
         FROM events WHERE lower(trim(provider_id,'{}'))='c514638f-7723-485b-bcfc-96565d735d4a'""")
 
+def read_windows_batch(channel, providers, last):
+    now=time.time_ns()
+    lookback=min(7*86400000,max(3600000,(now-last)//1000000+3600000)) if last else 7*86400000
+    cond=" and ("+" or ".join('Provider[@Name="'+p+'"]' for p in providers)+")" if providers else ""
+    query=f"*[System[TimeCreated[timediff(@SystemTime)<={lookback}]{cond}]]"
+    data=checked(["wevtutil","qe",channel,"/q:"+query,"/rd:true",f"/c:{LIMIT}","/f:xml","/e:Events","/uni:true"],45)
+    if len(data)>32*1024**2:
+        raise RuntimeError("event query exceeds 32MiB")
+    rows=event_rows(data.decode("utf-16"),channel) if data.strip() else []
+    return rows,now,lookback
+
+
 def import_windows(c):
     for channel, providers in CHANNELS.items():
         last=c.execute("select max(query_ns) from windows_batches where channel=? and not capped",[channel]).fetchone()[0]
-        now=time.time_ns()
-        lookback=min(7*86400000,max(3600000,(now-last)//1000000+3600000)) if last else 7*86400000
-        cond=" and ("+" or ".join('Provider[@Name="'+p+'"]' for p in providers)+")" if providers else ""
-        query=f"*[System[TimeCreated[timediff(@SystemTime)<={lookback}]{cond}]]"
-        data=checked(["wevtutil","qe",channel,"/q:"+query,"/rd:true",f"/c:{LIMIT}","/f:xml","/e:Events","/uni:true"],45)
-        if len(data)>32*1024**2:
-            raise RuntimeError("event query exceeds 32MiB")
-        rows=event_rows(data.decode("utf-16"),channel) if data.strip() else []
+        rows,now,lookback=read_windows_batch(channel,providers,last)
         c.execute("begin")
         try:
             insert(c,"windows_events",["event_key","channel","record_id","provider","event_id","timestamp_ns","xml"],rows,True)
@@ -497,6 +502,18 @@ def import_remaining_legacy(a, root, source):
         deliver_thermal(root, mirror_data, cutoff_ns)
 
 
+def import_all_postgres(root, source):
+    from remaining_pg import import_remaining
+
+    cpu_failure = import_direct_cpu(root)
+    poll_failure = import_direct_polls(root, source)
+    import_remaining(root)
+    if cpu_failure is not None:
+        raise RuntimeError("direct CPU import failed; raw sidecars retained") from cpu_failure
+    if poll_failure is not None:
+        raise RuntimeError("direct poll import failed; raw log retained") from poll_failure
+
+
 def main(argv=None, *, root=None, source=None):
     root = ROOT if root is None else root
     source = SOURCE if source is None else source
@@ -506,14 +523,18 @@ def main(argv=None, *, root=None, source=None):
     p.add_argument("--mirror-thermal",action="store_true", help="Mirror committed recent numeric data to local PostgreSQL")
     p.add_argument("--cpu-postgres",action="store_true", help="Write raw CPU sidecars directly to PostgreSQL")
     p.add_argument("--polls-postgres",action="store_true", help="Write raw polls and linked observations directly to PostgreSQL")
+    p.add_argument("--postgres",action="store_true", help="All L14 live SQL writes go directly to PostgreSQL")
     a=p.parse_args(argv)
-    if (a.cpu_postgres or a.polls_postgres) and a.mirror_thermal:
+    if (a.cpu_postgres or a.polls_postgres or a.postgres) and a.mirror_thermal:
         p.error("direct CPU ingestion and legacy mirror are mutually exclusive")
     if not 1<=a.seconds<=240:
         p.error("seconds must be 1..240")
     check_room(root)
     if not a.import_only:
         capture(root,a.seconds)
+    if a.postgres:
+        import_all_postgres(root, source)
+        return
     cpu_failure = import_direct_cpu(root) if a.cpu_postgres else None
     poll_failure = import_direct_polls(root,source) if a.polls_postgres else None
     import_remaining_legacy(a, root, source)

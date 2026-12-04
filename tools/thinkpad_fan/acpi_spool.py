@@ -90,12 +90,19 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("platform", choices=PLATFORMS)
     p.add_argument("--limit", type=int, default=3)
+    p.add_argument("--postgres", action="store_true", help="Read L14 live data from PostgreSQL")
     args = p.parse_args()
-    with duckdb.connect(str(PROFILE_PATHS[args.platform][0]), read_only=True) as c:
-        c.execute("set threads=2")
-        c.execute("begin")
-        report = summarize(c, args.limit)
-        c.execute("commit")
+    if args.postgres and args.platform != "l14":
+        p.error("PostgreSQL route is L14 only")
+    if args.postgres:
+        from acpi_summary import summarize_postgres
+        report = summarize_postgres(args.limit)
+    else:
+        with duckdb.connect(str(PROFILE_PATHS[args.platform][0]), read_only=True) as c:
+            c.execute("set threads=2")
+            c.execute("begin")
+            report = summarize(c, args.limit)
+            c.execute("commit")
     print(json.dumps({"published": publish(args.platform, report),
                       "captures": len(report["captures"])}))
 

@@ -12,7 +12,9 @@ SOURCE = Path("E:/local-lab/tools/thinkpad_fan")
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 ET.register_namespace("", NS)
 
-def task_xml(sid, start, *, source=SOURCE, mirror_thermal=False):
+def task_xml(sid, start, *, source=SOURCE, mirror_thermal=False, postgres=False):
+    if mirror_thermal and postgres:
+        raise ValueError("direct PostgreSQL and legacy mirror are mutually exclusive")
     def q(name):
         return f"{{{NS}}}{name}"
     task = ET.Element(q("Task"), version="1.4")
@@ -46,7 +48,7 @@ def task_xml(sid, start, *, source=SOURCE, mirror_thermal=False):
         add(settings,name,value)
     action = add(add(task,"Actions",Context="Author"),"Exec")
     add(action,"Command",str(ROOT/"venv/Scripts/pythonw.exe"))
-    add(action,"Arguments",f'"{source/"hardware_warehouse.py"}" --seconds 240' + (" --mirror-thermal" if mirror_thermal else ""))
+    add(action,"Arguments",f'"{source/"hardware_warehouse.py"}" --seconds 240' + (" --mirror-thermal" if mirror_thermal else "") + (" --postgres" if postgres else ""))
     add(action,"WorkingDirectory",str(ROOT))
     return ET.tostring(task,encoding="utf-16",xml_declaration=True)
 
@@ -61,6 +63,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=SOURCE)
     parser.add_argument("--mirror-thermal", action="store_true")
+    parser.add_argument("--postgres", action="store_true")
     args = parser.parse_args(argv)
     if not args.source.is_absolute() or not (args.source / "hardware_warehouse.py").is_file():
         raise ValueError("select an existing absolute release directory")
@@ -74,7 +77,7 @@ def main(argv=None):
         raise ValueError("invalid SID")
     start=(dt.datetime.now()+dt.timedelta(minutes=1)).replace(microsecond=0).isoformat()
     path=ROOT/"task.xml"
-    path.write_bytes(task_xml(sid,start,source=args.source,mirror_thermal=args.mirror_thermal))
+    path.write_bytes(task_xml(sid,start,source=args.source,mirror_thermal=args.mirror_thermal,postgres=args.postgres))
     subprocess.run(["schtasks","/Create","/TN",NAME,"/XML",str(path)],check=True)
 
 if __name__=="__main__":

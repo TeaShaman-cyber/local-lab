@@ -7,7 +7,9 @@ from acpi_spool import PLATFORMS, PROFILE_PATHS
 from hardware_task import NS, task_xml
 
 
-def spool_task_xml(sid, start, pythonw, script, platform):
+def spool_task_xml(sid, start, pythonw, script, platform, *, postgres=False):
+    if postgres and platform != "l14":
+        raise ValueError("PostgreSQL route is L14 only")
     if platform not in PLATFORMS:
         raise ValueError("unsupported platform")
     if not sid.startswith("S-1-"):
@@ -20,7 +22,7 @@ def spool_task_xml(sid, start, pythonw, script, platform):
         "StartWhenAvailable": "false",
         "ExecutionTimeLimit": "PT1M",
         "Command": str(pythonw),
-        "Arguments": subprocess.list2cmdline([str(script), platform, "--limit", "3"]),
+        "Arguments": subprocess.list2cmdline([str(script), platform, "--limit", "3"] + (["--postgres"] if postgres else [])),
         "WorkingDirectory": str(PureWindowsPath(PROFILE_PATHS[platform][0]).parent),
     }
     for name, value in fields.items():

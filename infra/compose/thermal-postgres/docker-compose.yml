@@ -21,6 +21,7 @@ services:
       - ./init.sql:/docker-entrypoint-initdb.d/10-thermal.sql:ro
       - ./002-cpu-full.sql:/docker-entrypoint-initdb.d/20-cpu-full.sql:ro
       - ./003-polls-full.sql:/docker-entrypoint-initdb.d/30-polls-full.sql:ro
+      - ./004-remaining.sql:/docker-entrypoint-initdb.d/40-remaining.sql:ro
     networks: [thermal]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d thermal"]

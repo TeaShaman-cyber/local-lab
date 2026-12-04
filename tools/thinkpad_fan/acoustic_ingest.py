@@ -137,16 +137,7 @@ def init(c):
         levels_dbfs double[], tones double[][],primary key(schema_version,first_utc_ns,second))""")
 
 
-def import_optional(c, root):
-    if not (root / "acoustic-import.enabled").is_file():
-        return 0, 0
-    init(c)
-    known = {
-        (1 if v == 1 else 2, t): (sha, n, m)
-        for v, t, sha, n, m in c.execute(
-            "select schema_version,first_utc_ns,sha256,source_bytes,source_mtime_ns from acoustic_captures"
-        ).fetchall()
-    }
+def pending_batches(root, known):
     batches = []
     rejected = 0
     for version, source in SOURCES:
@@ -172,6 +163,20 @@ def import_optional(c, root):
                 rejected += 1
                 if rejected <= 5:
                     print("ACOUSTIC_REJECT", p.name, str(e)[:160], flush=True)
+    return batches, rejected
+
+
+def import_optional(c, root):
+    if not (root / "acoustic-import.enabled").is_file():
+        return 0, 0
+    init(c)
+    known = {
+        (1 if v == 1 else 2, t): (sha, n, m)
+        for v, t, sha, n, m in c.execute(
+            "select schema_version,first_utc_ns,sha256,source_bytes,source_mtime_ns from acoustic_captures"
+        ).fetchall()
+    }
+    batches, rejected = pending_batches(root, known)
     if batches:
         c.execute("begin")
         try:
