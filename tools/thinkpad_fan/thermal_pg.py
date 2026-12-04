@@ -56,12 +56,16 @@ def batch_sql(table, rows):
     )
 
 
-def send(table, rows):
+def send(table, rows, *, deadline=None):
     for i in range(0, len(rows), LIMIT):
         data = batch_sql(table, rows[i:i+LIMIT]).encode("utf-8")
+        timeout = 60 if deadline is None else min(60, deadline-time.monotonic())
+        if timeout <= 0:
+            raise TimeoutError("mirror deadline reached")
         subprocess.run(["docker", "exec", "-i", CONTAINER, "psql", "-X", "-q",
                         "-U", "telemetry_ingest", "-d", "thermal", "-v", "ON_ERROR_STOP=1"],
-                       input=data, timeout=60, check=True, capture_output=True)
+                       input=data, timeout=timeout, check=True, capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     print(table, len(rows), "rows replayed", flush=True)
 
 
@@ -108,21 +112,58 @@ def read_snapshot(root, cutoff_ns):
             c.read_parquet(str(path)).create_view(table)
             if c.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != meta["rows"]:
                 raise ValueError("snapshot count mismatch")
-        cols, _ = SPECS["polls"]
-        polls = bounded(c.execute("SELECT "+",".join("w.wall_ns" if k=="wall_ns" else "p."+k for k in cols)
-                                  +" FROM polls p JOIN poll_wall_times w USING(run_id,seq) "
-                                   "WHERE w.wall_ns>=? ORDER BY w.wall_ns,p.run_id,p.seq LIMIT ?",
-                                  [cutoff_ns, MAX_ROWS+1]).fetchall())
-        cols, _ = SPECS["energy"]
-        energy = bounded(c.execute("SELECT "+",".join(cols)+" FROM cpu_limit_samples WHERE end_ns>=? "
-                                   "ORDER BY end_ns,batch_sha,sample_index LIMIT ?", [cutoff_ns, MAX_ROWS+1]).fetchall())
-        ix = cols.index("package")
-        energy = [tuple(json.loads(x) if i==ix and isinstance(x,str) else x for i,x in enumerate(row)) for row in energy]
-        cols, _ = SPECS["mmio"]
-        mmio = bounded(c.execute("SELECT "+",".join(cols)+" FROM cpu_mmio_limits WHERE end_ns>=? "
-                                 "ORDER BY end_ns,batch_sha,sample_index LIMIT ?", [cutoff_ns, MAX_ROWS+1]).fetchall())
+        data = read_warehouse(c, cutoff_ns)
     print("SOURCE", name, flush=True)
+    return data
+
+
+def read_warehouse(c, cutoff_ns):
+    """Materialize bounded committed numeric rows before closing the writer."""
+    cols, _ = SPECS["polls"]
+    polls = bounded(c.execute("SELECT "+",".join("w.wall_ns" if k=="wall_ns" else "p."+k for k in cols)
+                              +" FROM polls p JOIN poll_wall_times w USING(run_id,seq) "
+                               "WHERE w.wall_ns>=? ORDER BY w.wall_ns,p.run_id,p.seq LIMIT ?",
+                              [cutoff_ns, MAX_ROWS+1]).fetchall())
+    cols, _ = SPECS["energy"]
+    energy = bounded(c.execute("SELECT "+",".join(cols)+" FROM cpu_limit_samples WHERE end_ns>=? "
+                               "ORDER BY end_ns,batch_sha,sample_index LIMIT ?", [cutoff_ns, MAX_ROWS+1]).fetchall())
+    ix = cols.index("package")
+    energy = [tuple(json.loads(x) if i==ix and isinstance(x,str) else x for i,x in enumerate(row)) for row in energy]
+    cols, _ = SPECS["mmio"]
+    mmio = bounded(c.execute("SELECT "+",".join(cols)+" FROM cpu_mmio_limits WHERE end_ns>=? "
+                             "ORDER BY end_ns,batch_sha,sample_index LIMIT ?", [cutoff_ns, MAX_ROWS+1]).fetchall())
     return {"polls": polls, "energy": energy, "mmio": mmio}
+
+
+def mirror_committed(root, data, cutoff_ns):
+    """Report independently committed sources; never turn mirror failure into acquisition failure."""
+    status = {"started_ns": time.time_ns(), "cutoff_ns": cutoff_ns, "tables": {}}
+    deadline = time.monotonic() + 45
+    for table in SPECS:
+        entry = {"result": "FAILED"}
+        try:
+            rows = read_esif(root, cutoff_ns) if table == "esif" else data[table]
+            if not rows:
+                entry = {"result": "EMPTY", "rows": 0, "last_source_ns": None}
+            else:
+                field = {"esif": "end_ms", "polls": "wall_ns", "energy": "end_ns", "mmio": "end_ns"}[table]
+                ix = SPECS[table][0].index(field)
+                source_ns = max(row[ix] for row in rows) * (1000000 if table == "esif" else 1)
+                send(table, rows, deadline=deadline)
+                age_ns = time.time_ns() - source_ns
+                limit_ns = (120 if table == "esif" else 900) * 10**9
+                entry = {"result": "OK", "rows": len(rows), "last_source_ns": source_ns,
+                         "age_ns": age_ns, "freshness": "FRESH" if 0 <= age_ns <= limit_ns else "STALE" if age_ns > limit_ns else "FUTURE"}
+        except Exception as exc:
+            entry["error_type"] = type(exc).__name__
+        status["tables"][table] = entry
+    status["ended_ns"] = time.time_ns()
+    status["result"] = "OK" if all(e["result"] == "OK" and e["freshness"] == "FRESH" for e in status["tables"].values()) else "DEGRADED"
+    temp = root / ("thermal-mirror-"+str(time.time_ns())+".tmp")
+    temp.write_text(json.dumps(status), encoding="utf-8")
+    temp.replace(root / "thermal-mirror-last.json")
+    print("THERMAL_MIRROR", status["result"], flush=True)
+    return status
 
 
 def main():

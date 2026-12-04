@@ -396,12 +396,15 @@ def main(argv=None, *, root=None, source=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--seconds",type=int,default=240)
     p.add_argument("--import-only",action="store_true")
+    p.add_argument("--mirror-thermal",action="store_true", help="Mirror committed recent numeric data to local PostgreSQL")
     a=p.parse_args(argv)
     if not 1<=a.seconds<=240:
         p.error("seconds must be 1..240")
     check_room(root)
     if not a.import_only:
         capture(root,a.seconds)
+    mirror_data = {}
+    cutoff_ns = time.time_ns() - 3600*10**9
     with connect(root) as c:
         init(c)
         for folder in sorted((root/"etl").glob("segment-*")):
@@ -424,6 +427,18 @@ def main(argv=None, *, root=None, source=None):
                 print("ACOUSTIC_DEGRADED", str(exc)[:200], flush=True)
         c.execute("checkpoint")
         print("WAREHOUSE",c.execute("select (select count(*) from events),(select count(*) from windows_events),(select count(*) from polls)").fetchone(),flush=True)
+        if a.mirror_thermal:
+            try:
+                from thermal_pg import read_warehouse
+                mirror_data = read_warehouse(c, cutoff_ns)
+            except Exception as exc:
+                print("THERMAL_STAGE_DEGRADED", type(exc).__name__, flush=True)
+    if a.mirror_thermal:
+        try:
+            from thermal_pg import mirror_committed
+            mirror_committed(root, mirror_data, cutoff_ns)
+        except Exception as exc:
+            print("THERMAL_MIRROR_DEGRADED", type(exc).__name__, flush=True)
 
 if __name__=="__main__":
     # pythonw has no standard streams. Keep one bounded per-run diagnostic log.

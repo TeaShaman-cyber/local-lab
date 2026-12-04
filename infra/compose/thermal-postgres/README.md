@@ -27,3 +27,26 @@ separate cache with no database credentials; keep secrets out of logs. The
 read-only connection is for analysis, not ingestion or schema management.
 If the extension cannot be loaded, report the direct route unavailable.
 Stop with Compose stop; do not delete the volume or primary evidence.
+
+## Optional post-commit mirror stage
+
+`hardware_warehouse.py --mirror-thermal` stages the latest one-hour overlap
+from its existing connection after checkpoint. The connection is closed before
+any Docker/PostgreSQL transfer. No full-history Parquet export in this path.
+Each source is independently replayed using the existing immutable-key checks.
+The mirror subprocess calls share a 45-second admission deadline; each command
+has at most the remaining timeout. This is not a hard bound on the entire
+warehouse run, serialization, or an already-started server transaction.
+A timed-out/failed batch may have committed; replay is safe, not a rollback claim.
+`thermal-mirror-last.json` records per-source result, input row count, maximum
+source timestamp and age. FRESH means collection time only, not qualified sensor
+identity or completeness. Thresholds: ESIF 120s, other sources 900s (provisional).
+Empty, failed, stale and future sources degrade the mirror receipt without
+invalidating already committed primary data. If a failure exceeds the overlap,
+use the explicit bounded historical replay and check coverage; this is not a
+lossless replication watermark. Receipt absence/staleness is not success.
+Enable only after measuring the current capture/import cycle headroom. The
+existing scheduler action is unchanged; do not extend execution limits merely
+to hide an overloaded importer. Docker control remains an administrative
+boundary; SQL roles do not isolate a user with full Docker daemon control.
+The direct scanner attachment remains unverified; refusal cause UNKNOWN.
