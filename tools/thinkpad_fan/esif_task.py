@@ -40,10 +40,10 @@ def task_xml(sid, start, end, pythonw, script):
     return ET.tostring(root, encoding="utf-16", xml_declaration=True)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--register", action="store_true", required=True)
-    parser.parse_args()
+    parser.parse_args(argv)
     if subprocess.run(["schtasks", "/Query", "/TN", NAME], capture_output=True).returncode == 0:
         raise RuntimeError("pilot task already exists; inspect before replacing")
     sid = next(csv.reader(subprocess.check_output(

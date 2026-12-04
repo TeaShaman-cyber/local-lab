@@ -69,3 +69,70 @@ def test_pilot_task_is_bounded_and_does_not_repeat_daily():
     assert get('StartWhenAvailable') == 'false'
     assert get('DisallowStartIfOnBatteries') == 'true'
     assert get('StopIfGoingOnBatteries') == 'true'
+
+
+def test_collector_fixed_command_and_atomic_batch(tmp_path, monkeypatch, capsys):
+    import json
+    import subprocess
+
+    import esif_store
+
+    monkeypatch.setattr(esif_store, 'ROOT', tmp_path)
+    def run(command, **kwargs):
+        assert command[-1] == esif_store.COLLECT
+        assert kwargs['env']['THESEUS_ESIF_COUNT'] == '2'
+        assert kwargs['env']['THESEUS_ESIF_INTERVAL'] == '1'
+        assert kwargs['timeout'] == 58
+        return subprocess.CompletedProcess(command, 0, json.dumps([frame(), frame()]), '')
+    monkeypatch.setattr(esif_store.subprocess, 'run', run)
+    esif_store.main(['--samples', '2', '--interval', '1'])
+    assert json.loads(capsys.readouterr().out)['rows'] == 2
+    with sqlite3.connect(tmp_path/'observations.sqlite') as db:
+        assert db.execute('select count(*) from observations').fetchone()[0] == 2
+    def malformed(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, json.dumps([frame(),dict(frame(), end_ms=0)]), '')
+    monkeypatch.setattr(esif_store.subprocess, 'run', malformed)
+    with pytest.raises(ValueError):
+        esif_store.main(['--samples','2'])
+    with sqlite3.connect(tmp_path/'observations.sqlite') as db:
+        assert db.execute('select count(*) from observations').fetchone()[0] == 2
+
+
+def test_incomplete_batch_and_capacity_refused(tmp_path, monkeypatch):
+    import subprocess
+
+    import esif_store
+
+    monkeypatch.setattr(esif_store, 'ROOT', tmp_path)
+    monkeypatch.setattr(esif_store.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess([],0,'[]',''))
+    with pytest.raises(ValueError, match='incomplete'):
+        esif_store.main(['--samples','2'])
+    assert not (tmp_path/'observations.sqlite').exists()
+    monkeypatch.setattr(esif_store, 'CAP', 16)
+    (tmp_path/'observations.sqlite').write_bytes(b'x'*16)
+    with pytest.raises(RuntimeError, match='cap'):
+        connect(tmp_path/'observations.sqlite')
+
+
+def test_register_without_overwriting_existing_task(tmp_path, monkeypatch):
+    import subprocess
+
+    import esif_task
+
+    root = tmp_path/'store'
+    pythonw = tmp_path/'venv/Scripts/pythonw.exe'
+    pythonw.parent.mkdir(parents=True)
+    pythonw.touch()
+    monkeypatch.setattr(esif_task, 'ROOT', root)
+    calls=[]
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1 if '/Query' in args else 0)
+    monkeypatch.setattr(esif_task.subprocess, 'run', run)
+    monkeypatch.setattr(esif_task.subprocess, 'check_output', lambda a: b'"user","S-1-5-21-1"\n')
+    esif_task.main(['--register'])
+    assert (root/'pilot-task.xml').exists()
+    assert calls[-1][:3] == ['schtasks','/Create','/TN']
+    monkeypatch.setattr(esif_task.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess([],0))
+    with pytest.raises(RuntimeError, match='already exists'):
+        esif_task.main(['--register'])

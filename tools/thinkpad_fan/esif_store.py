@@ -1,6 +1,7 @@
 """Bounded local ESIF/THM0 observation store; no physical sensor identity inferred."""
 import argparse
 import json
+import os
 import sqlite3
 import subprocess
 import uuid
@@ -24,8 +25,11 @@ CREATE INDEX IF NOT EXISTS observation_time ON observations(start_ms);
 # identifiers, temperature-to-physical-sensor mapping, or direct hardware access.
 COLLECT = r"""
 $ErrorActionPreference='Stop'
+$count=[int]$env:THESEUS_ESIF_COUNT
+$interval=[int]$env:THESEUS_ESIF_INTERVAL
+if($count -lt 1 -or $count -gt 10 -or $interval -lt 1 -or $interval -gt 5){throw "invalid observation limits"}
 $rows=@()
-for($i=0;$i -lt SAMPLE_COUNT;$i++){
+for($i=0;$i -lt $count;$i++){
   $start=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   $esif=$null; $zone=$null; $es='unavailable'; $zs='unavailable'
   try {
@@ -46,7 +50,7 @@ for($i=0;$i -lt SAMPLE_COUNT;$i++){
   } catch {}
   $rows+= [pscustomobject]@{start_ms=$start;end_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();
     esif=$esif; thm0_dk=$zone; esif_status=$es; thm0_status=$zs}
-  if($i -lt SAMPLE_COUNT-1){Start-Sleep -Seconds SAMPLE_INTERVAL}
+  if($i -lt $count-1){Start-Sleep -Seconds $interval}
 }
 ConvertTo-Json -InputObject $rows -Compress -Depth 4
 """
@@ -90,16 +94,16 @@ def record(db, capture, seq, frame):
                (capture, seq, start, end, es, zs, *(values if values is not None else [None]*8), zone))
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=10, choices=range(1,11))
     parser.add_argument("--interval", type=int, default=5, choices=range(1,6))
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     ROOT.mkdir(exist_ok=True, parents=True)
     path = ROOT / "observations.sqlite"
-    command = COLLECT.replace("SAMPLE_COUNT", str(args.samples)).replace("SAMPLE_INTERVAL", str(args.interval))
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                            capture_output=True, text=True, timeout=58, check=True,
+    env = dict(os.environ, THESEUS_ESIF_COUNT=str(args.samples), THESEUS_ESIF_INTERVAL=str(args.interval))
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", COLLECT],
+                            capture_output=True, text=True, timeout=58, check=True, env=env,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     frames = json.loads(result.stdout)
     if not isinstance(frames, list) or len(frames) != args.samples:
