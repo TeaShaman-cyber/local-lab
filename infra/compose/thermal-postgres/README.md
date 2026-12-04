@@ -177,3 +177,21 @@ combines stored summaries with the existing analytical projection of older
 full events. Its output format and qualification rules remain unchanged.
 Global database admission and raw storage reserve still apply; the old
 full-event relation limit no longer blocks summary-only ingestion.
+
+### Unified on-demand thermal analysis
+
+`thermal_analysis.py --hours 1` reads a bounded UTC interval (1–24 hours)
+from PostgreSQL in one statement and from the legacy DuckDB read-only.
+`open_analysis(root, start_ns, end_ns)` exposes in-memory `polls`, `energy`,
+`mmio`, `esif` and the existing `poll_tach_quality` view to SQL callers.
+Original keys are retained; identical overlap is deduplicated and labelled
+`origin=both`, otherwise `legacy` or `postgres`. Contradictory overlap fails
+closed. Full CPU JSON fields and unsigned words are preserved. MMIO without
+its own timestamp uses its parent energy sample time for window selection;
+its original NULL timestamp remains NULL. Unknown-time polls are excluded
+from this time-window reader, not deleted or imputed. ESIF history is already
+in PostgreSQL. Read bounds: 120000 rows per source/table, 64 MiB PostgreSQL
+response and temporary materialization per table. Temporary JSONL is removed
+before yielding the in-memory connection; no new persistent database. Source
+snapshots are separate, not a simultaneous sensor observation. Historical
+ETL/EventLog/acoustic detail is outside this initial four-stream reader.
