@@ -195,3 +195,25 @@ response and temporary materialization per table. Temporary JSONL is removed
 before yielding the in-memory connection; no new persistent database. Source
 snapshots are separate, not a simultaneous sensor observation. Historical
 ETL/EventLog/acoustic detail is outside this initial four-stream reader.
+
+### Lossless ETL archive representation
+
+Both ETL readers resolve `hardware.etl` or `hardware.etl.gz` in a completed
+segment. The identity and `imports.bytes` remain those of the original ETL;
+conflicting representations, corruption and oversized decompression fail closed.
+The decoder materializes compressed evidence into a temporary directory only
+while reading it. For new releases use the same logical source path even if the
+physical representation is compressed. Do not use an older raw-only reader
+on a converted archive; restore the verified original representation first.
+`etl_archive.py --limit 12` selects only completed local ETL with matching
+committed PostgreSQL/legacy-catalog SHA and size receipts and publishes a
+verified gzip representation, retaining originals by default.
+`--replace-verified` explicitly opts into replacing the redundant uncompressed
+representation after fsync, atomic same-directory rename and verification;
+run only in an exclusive maintenance window, with compatible readers deployed.
+At most 64 captures per invocation. Incomplete/uncommitted traces are not
+eligible. `restore_trace(folder, expected_sha)` reverses the representation
+change after verification; no raw information is discarded. Not a backup
+against disk failure; no guarantee of directory durability across sudden
+power loss. No automatic compression schedule or retention deletion. Current
+storage admission/reserve and evidence sidecars remain unchanged.

@@ -374,16 +374,18 @@ def _etl_rows(sha, events):
 
 
 def import_trace(c,folder, *, mode="circular16MiB", before_write=None):
+    from etl_archive import decoder_path, identity, read_trace
     from pyetwkit._core import EtlReader
+
     p=folder/"hardware.etl"
-    if p.stat().st_size>32*1024**2:
-        raise ValueError("trace exceeds input bound")
-    h=hashlib.sha256(p.read_bytes()).hexdigest()
+    raw=read_trace(folder)
+    h=identity(raw)
     if c.execute("select count(*) from imports where sha=?",[h]).fetchone()[0]:
         return
     a,b=json.loads((folder/"anchors.json").read_text())
     drift=abs(offset(b)-offset(a))
-    events=EtlReader(str(p)).read_all()
+    with decoder_path(folder,h) as decoded:
+        events=EtlReader(str(decoded)).read_all()
     if not events or len(events)>200000:
         raise RuntimeError("trace empty or exceeds event bound; retained")
     rows,lost,buflost=_etl_rows(h,events)
@@ -392,7 +394,7 @@ def import_trace(c,folder, *, mode="circular16MiB", before_write=None):
     c.execute("begin")
     try:
         insert(c,"events",["sha","ordinal","timestamp_ns","provider_id","provider_name","event_id","version","task","opcode","level","event"],rows)
-        c.execute("insert into imports values (?,?,?,?)",[h,str(p),p.stat().st_size,len(rows)])
+        c.execute("insert into imports values (?,?,?,?)",[h,str(p),len(raw),len(rows)])
         c.execute("insert into capture_batches values (?,?,?,?,?,?)",[h,a["unix_ns"],b["unix_ns"],lost,buflost,mode])
         if drift<=32000000 and b["tick_before"]>a["tick_after"]:
             c.execute("insert into trace_anchors values (?,?,?,?,?)",[h,a["tick_after"],b["tick_before"],offset(a),drift])
