@@ -1,10 +1,10 @@
 """Direct L14 ETL, EventLog and numeric acoustic ingestion; no local SQL writer."""
 import argparse
-import hashlib
 import json
 
 import acoustic_ingest as acoustic
 import cpu_pg as pg
+import etl_archive as archive
 import hardware_warehouse as hw
 import polls_pg
 from acpi_summary import summarize_rows
@@ -43,11 +43,7 @@ def deliver(batch, *, etl=False):
 
 
 def trace_identity(folder):
-    with (folder/"hardware.etl").open("rb") as f:
-        raw=f.read(32*1024**2+1)
-    if len(raw)>32*1024**2:
-        raise ValueError("trace exceeds input bound")
-    return hashlib.sha256(raw).hexdigest()
+    return archive.identity(archive.read_trace(folder))
 
 
 def trace_batch(folder, sha):
@@ -56,7 +52,9 @@ def trace_batch(folder, sha):
     path=folder/"hardware.etl"
     a,b=json.loads((folder/"anchors.json").read_text())
     drift=abs(hw.offset(b)-hw.offset(a))
-    events=EtlReader(str(path)).read_all()
+    raw_size=len(archive.read_trace(folder))
+    with archive.decoder_path(folder,sha) as decoded:
+        events=EtlReader(str(decoded)).read_all()
     if not events or len(events)>200000:
         raise RuntimeError("trace empty or exceeds event bound; retained")
     rows,lost,buffers=hw._etl_rows(sha,events)
@@ -64,7 +62,7 @@ def trace_batch(folder, sha):
         raise ValueError("trace changed during decode")
     return {
         "events":[(*r[:-1],json.loads(r[-1])) for r in rows],
-        "imports":[(sha,str(path),path.stat().st_size,len(rows))],
+        "imports":[(sha,str(path),raw_size,len(rows))],
         "capture_batches":[(sha,a["unix_ns"],b["unix_ns"],lost,buffers,"circular16MiB")],
         "trace_anchors":[(sha,a["tick_after"],b["tick_before"],hw.offset(a),drift)]
         if drift<=32000000 and b["tick_before"]>a["tick_after"] else [],
