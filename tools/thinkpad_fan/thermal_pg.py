@@ -135,28 +135,35 @@ def read_warehouse(c, cutoff_ns):
     return {"polls": polls, "energy": energy, "mmio": mmio}
 
 
+def mirror_source(root, data, cutoff_ns, table, deadline):
+    try:
+        rows = read_esif(root, cutoff_ns) if table == "esif" else data[table]
+        if not rows:
+            return {"result": "EMPTY", "rows": 0, "last_source_ns": None}
+        field = {"esif": "end_ms", "polls": "wall_ns", "energy": "end_ns", "mmio": "end_ns"}[table]
+        ix = SPECS[table][0].index(field)
+        source_ns = max(row[ix] for row in rows) * (1000000 if table == "esif" else 1)
+        send(table, rows, deadline=deadline)
+        age_ns = time.time_ns() - source_ns
+        limit_ns = (120 if table == "esif" else 900) * 10**9
+        if age_ns < 0:
+            freshness = "FUTURE"
+        elif age_ns > limit_ns:
+            freshness = "STALE"
+        else:
+            freshness = "FRESH"
+        return {"result": "OK", "rows": len(rows), "last_source_ns": source_ns,
+                "age_ns": age_ns, "freshness": freshness}
+    except Exception as exc:
+        return {"result": "FAILED", "error_type": type(exc).__name__}
+
+
 def mirror_committed(root, data, cutoff_ns):
     """Report independently committed sources; never turn mirror failure into acquisition failure."""
     status = {"started_ns": time.time_ns(), "cutoff_ns": cutoff_ns, "tables": {}}
     deadline = time.monotonic() + 45
     for table in SPECS:
-        entry = {"result": "FAILED"}
-        try:
-            rows = read_esif(root, cutoff_ns) if table == "esif" else data[table]
-            if not rows:
-                entry = {"result": "EMPTY", "rows": 0, "last_source_ns": None}
-            else:
-                field = {"esif": "end_ms", "polls": "wall_ns", "energy": "end_ns", "mmio": "end_ns"}[table]
-                ix = SPECS[table][0].index(field)
-                source_ns = max(row[ix] for row in rows) * (1000000 if table == "esif" else 1)
-                send(table, rows, deadline=deadline)
-                age_ns = time.time_ns() - source_ns
-                limit_ns = (120 if table == "esif" else 900) * 10**9
-                entry = {"result": "OK", "rows": len(rows), "last_source_ns": source_ns,
-                         "age_ns": age_ns, "freshness": "FRESH" if 0 <= age_ns <= limit_ns else "STALE" if age_ns > limit_ns else "FUTURE"}
-        except Exception as exc:
-            entry["error_type"] = type(exc).__name__
-        status["tables"][table] = entry
+        status["tables"][table] = mirror_source(root, data, cutoff_ns, table, deadline)
     status["ended_ns"] = time.time_ns()
     status["result"] = "OK" if all(e["result"] == "OK" and e["freshness"] == "FRESH" for e in status["tables"].values()) else "DEGRADED"
     temp = root / ("thermal-mirror-"+str(time.time_ns())+".tmp")

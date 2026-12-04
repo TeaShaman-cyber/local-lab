@@ -390,6 +390,23 @@ def import_trace(c,folder, *, mode="circular16MiB"):
         raise
     print("ETL",len(rows),"lost",lost,buflost,"drift_ns",drift,flush=True)
 
+def stage_thermal(c, cutoff_ns):
+    try:
+        from thermal_pg import read_warehouse
+        return read_warehouse(c, cutoff_ns)
+    except Exception as exc:
+        print("THERMAL_STAGE_DEGRADED", type(exc).__name__, flush=True)
+        return {}
+
+
+def deliver_thermal(root, data, cutoff_ns):
+    try:
+        from thermal_pg import mirror_committed
+        mirror_committed(root, data, cutoff_ns)
+    except Exception as exc:
+        print("THERMAL_MIRROR_DEGRADED", type(exc).__name__, flush=True)
+
+
 def main(argv=None, *, root=None, source=None):
     root = ROOT if root is None else root
     source = SOURCE if source is None else source
@@ -428,17 +445,9 @@ def main(argv=None, *, root=None, source=None):
         c.execute("checkpoint")
         print("WAREHOUSE",c.execute("select (select count(*) from events),(select count(*) from windows_events),(select count(*) from polls)").fetchone(),flush=True)
         if a.mirror_thermal:
-            try:
-                from thermal_pg import read_warehouse
-                mirror_data = read_warehouse(c, cutoff_ns)
-            except Exception as exc:
-                print("THERMAL_STAGE_DEGRADED", type(exc).__name__, flush=True)
+            mirror_data = stage_thermal(c, cutoff_ns)
     if a.mirror_thermal:
-        try:
-            from thermal_pg import mirror_committed
-            mirror_committed(root, mirror_data, cutoff_ns)
-        except Exception as exc:
-            print("THERMAL_MIRROR_DEGRADED", type(exc).__name__, flush=True)
+        deliver_thermal(root, mirror_data, cutoff_ns)
 
 if __name__=="__main__":
     # pythonw has no standard streams. Keep one bounded per-run diagnostic log.
