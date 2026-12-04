@@ -137,32 +137,38 @@ def init(c):
         levels_dbfs double[], tones double[][],primary key(schema_version,first_utc_ns,second))""")
 
 
+def pending_record(path, version, known):
+    match = re.fullmatch(r"trace-([0-9]{1,19})\.json", path.name)
+    if not match or path.is_symlink():
+        raise ValueError("invalid summary path")
+    old = known.get((version, int(match[1])))
+    stat = path.stat()
+    if old and old[1:] == (stat.st_size, stat.st_mtime_ns):
+        return None
+    record, rows = parse(path, version)
+    if old:
+        if record[2] != old[0]:
+            raise ValueError("conflicting immutable summary")
+        return None
+    return record, rows
+
+
 def pending_batches(root, known):
     batches = []
     rejected = 0
     for version, source in SOURCES:
-        for p in sorted((root / source).glob("trace-*.json")):
+        for path in sorted((root / source).glob("trace-*.json")):
             if len(batches) >= MAX_NEW:
-                break
+                return batches, rejected
             try:
-                match = re.fullmatch(r"trace-([0-9]{1,19})\.json", p.name)
-                if not match or p.is_symlink():
-                    raise ValueError("invalid summary path")
-                key = (version, int(match[1]))
-                old = known.get(key)
-                stat = p.stat()
-                if old and old[1:] == (stat.st_size, stat.st_mtime_ns):
-                    continue
-                record, rows = parse(p, version)
-                if old:
-                    if record[2] != old[0]:
-                        raise ValueError("conflicting immutable summary")
-                    continue
-                batches.append((record, rows))
-            except (ValueError, TypeError, KeyError, OverflowError, OSError) as e:
+                batch = pending_record(path, version, known)
+            except (ValueError, TypeError, KeyError, OverflowError, OSError) as exc:
                 rejected += 1
                 if rejected <= 5:
-                    print("ACOUSTIC_REJECT", p.name, str(e)[:160], flush=True)
+                    print("ACOUSTIC_REJECT", path.name, str(exc)[:160], flush=True)
+                continue
+            if batch is not None:
+                batches.append(batch)
     return batches, rejected
 
 
