@@ -162,7 +162,7 @@ def import_rows(c, root):
         insert_record(c,raw,sha)
 
 
-def insert_record(c,raw,sha,wall_ok=True):
+def record_row(raw,sha,wall_ok=True):
     d, obs = decode(raw)
     q = qualify(obs)
     # A long/clock-discontinuous acquisition is preserved but not qualified.
@@ -171,24 +171,28 @@ def insert_record(c,raw,sha,wall_ok=True):
         or abs(d["end_ns"] - d["begin_ns"] - (d["end_tick"] - d["begin_tick"]) * 1000000) > 32000000
     ):
         q = {**dict.fromkeys(FIELDS), "quality": "stale"}
+    return (
+        sha,
+        d["source"],
+        d["begin_tick"],
+        d["end_tick"],
+        d["begin_ns"],
+        d["end_ns"],
+        d["status"],
+        json.dumps(d["before"]),
+        json.dumps(d["after"]),
+        d["row_a"],
+        d["row_b"],
+        d["error"],
+        q["quality"],
+        *(q[k] for k in FIELDS),
+    )
+
+
+def insert_record(c,raw,sha,wall_ok=True):
     c.execute(
         "insert into r17_rows values (" + ",".join("?" for _ in range(18)) + ") on conflict do nothing",
-        [
-            sha,
-            d["source"],
-            d["begin_tick"],
-            d["end_tick"],
-            d["begin_ns"],
-            d["end_ns"],
-            d["status"],
-            json.dumps(d["before"]),
-            json.dumps(d["after"]),
-            d["row_a"],
-            d["row_b"],
-            d["error"],
-            q["quality"],
-            *(q[k] for k in FIELDS),
-        ],
+        record_row(raw,sha,wall_ok),
     )
 
 # The producer emits UTC ns and boot-relative tick for the same interval.
@@ -247,14 +251,19 @@ def _integrated_wall_ok(stamp_bytes,end_ns):
         return False
 
 
-def _insert_integrated(c,line,source,generation,position):
+def integrated_identity(line,source,generation,position):
     record,stamp,end_ns=_integrated_record(line)
     sha=hashlib.sha256(b"tpfan-r17-v1|"+str(source).encode()+b"|"+generation+b"|"+str(position).encode()).hexdigest()
     line_sha=hashlib.sha256(line).hexdigest()
+    return record,sha,line_sha,_integrated_wall_ok(stamp,end_ns)
+
+
+def _insert_integrated(c,line,source,generation,position):
+    record,sha,line_sha,wall_ok=integrated_identity(line,source,generation,position)
     prior=c.execute("select line_sha from r17_log_positions where sha=?",[sha]).fetchone()
     if prior and prior[0]!=line_sha:
         raise ValueError("conflicting integrated R17 evidence")
-    insert_record(c,record,sha,wall_ok=_integrated_wall_ok(stamp,end_ns))
+    insert_record(c,record,sha,wall_ok=wall_ok)
     c.execute("insert into r17_log_positions values (?,?) on conflict do nothing",[sha,line_sha])
 
 

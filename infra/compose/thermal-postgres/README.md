@@ -111,3 +111,22 @@ collector. Runtime uses existing SELECT/INSERT role, 10-file transactions,
 hard WAL/volume bound). This flag cannot be combined with `--mirror-thermal`.
 Until other sources are migrated, ETL, polls, R17, Smart and acoustic still
 use legacy storage. Do not re-enable the old mirror after this schema upgrade.
+
+## Direct TPFan/Smart/R17 source cutover
+
+Apply `003-polls-full.sql` to the existing PostgreSQL volume (fresh Compose
+includes it). Reuse original run IDs and validated complete log boundaries;
+unknown wall times remain NULL. Each changed run writes new polls, Smart
+records, late links and a SHA-256 prefix receipt in one transaction. Committed
+prefixes are rechecked on growth; unchanged runs are skipped. A shorter or
+changed known prefix fails closed. Smart links are append-only in a separate
+relation, with `smart_events` as the compatibility read view; no UPDATE grant.
+R17 evidence from the original log and spool is independently committed, even
+if no ordinary poll is available. The importer bounds the log at 128 MiB and
+a single run transaction at 64 MiB. No new task or intermediate database.
+Run `polls_pg.py` for initial catchup from the original source; check all
+existing projected poll keys and values. Then enable `--polls-postgres` beside
+`--cpu-postgres` in the existing warehouse action. The flag disables legacy
+poll/Smart/R17 writes, including on failure. Historical runs absent from the
+current source remain in the legacy archive; do not treat current-log replay
+as complete historical migration. Do not remove raw logs or legacy archive.

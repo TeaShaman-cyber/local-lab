@@ -263,9 +263,7 @@ def import_polls(c, source, identity_source=None):
     _import_poll_segments(c,identity,segments)
     print("POLLS",sum(len(rows) for _,rows in segments),"RUNS",len(segments),flush=True)
 
-def import_poll_run(c, source, raw, rows, appended=False):
-    import pyarrow as pa
-    from smart_events import import_smart, parse_smart
+def poll_run_id(source, raw, rows, appended=False):
     run=hashlib.sha256((str(source)+"|"+",".join(map(str,rows[0]))).encode()).hexdigest()
     if appended:
         # Preserve the original segment identity for historical imports.
@@ -276,6 +274,13 @@ def import_poll_run(c, source, raw, rows, appended=False):
             raise ValueError("missing appended run boundary")
         first=next(line for line in raw.splitlines(keepends=True) if POLL_LINE.fullmatch(line))
         run=hashlib.sha256(b"appended-v1|"+run.encode()+b"|"+startup+first).hexdigest()
+    return run
+
+
+def import_poll_run(c, source, raw, rows, appended=False):
+    import pyarrow as pa
+    from smart_events import import_smart, parse_smart
+    run=poll_run_id(source,raw,rows,appended)
     smart = parse_smart(raw, [dict(zip(FIELDS, row)) for row in rows])
     c.register("incoming_polls",pa.table({"run_id":[run]*len(rows),**{k:[r[i] for r in rows] for i,k in enumerate(FIELDS)}}))
     try:
@@ -447,6 +452,16 @@ def import_direct_cpu(root):
     return None
 
 
+def import_direct_polls(root, source):
+    try:
+        from polls_pg import import_log
+        import_log(root, source)
+    except Exception as exc:
+        print("POLLS_POSTGRES_DEGRADED", type(exc).__name__, flush=True)
+        return exc
+    return None
+
+
 def main(argv=None, *, root=None, source=None):
     root = ROOT if root is None else root
     source = SOURCE if source is None else source
@@ -455,8 +470,9 @@ def main(argv=None, *, root=None, source=None):
     p.add_argument("--import-only",action="store_true")
     p.add_argument("--mirror-thermal",action="store_true", help="Mirror committed recent numeric data to local PostgreSQL")
     p.add_argument("--cpu-postgres",action="store_true", help="Write raw CPU sidecars directly to PostgreSQL")
+    p.add_argument("--polls-postgres",action="store_true", help="Write raw polls and linked observations directly to PostgreSQL")
     a=p.parse_args(argv)
-    if a.cpu_postgres and a.mirror_thermal:
+    if (a.cpu_postgres or a.polls_postgres) and a.mirror_thermal:
         p.error("direct CPU ingestion and legacy mirror are mutually exclusive")
     if not 1<=a.seconds<=240:
         p.error("seconds must be 1..240")
@@ -464,6 +480,7 @@ def main(argv=None, *, root=None, source=None):
     if not a.import_only:
         capture(root,a.seconds)
     cpu_failure = import_direct_cpu(root) if a.cpu_postgres else None
+    poll_failure = import_direct_polls(root,source) if a.polls_postgres else None
     mirror_data = {}
     cutoff_ns = time.time_ns() - 3600*10**9
     check_room(root)
@@ -475,9 +492,10 @@ def main(argv=None, *, root=None, source=None):
             import_completed_segments(c, root)
         check_room(root)
         import_windows(c)
-        import_polls(c,source)
-        from r17_row_events import import_rows
-        import_rows(c, root/"r17-row-spool")
+        if not a.polls_postgres:
+            import_polls(c,source)
+            from r17_row_events import import_rows
+            import_rows(c, root/"r17-row-spool")
         # Optional exporter failure must not invalidate committed base telemetry.
         if (root/"acoustic-import.enabled").is_file():
             try:
@@ -493,6 +511,8 @@ def main(argv=None, *, root=None, source=None):
         deliver_thermal(root, mirror_data, cutoff_ns)
     if cpu_failure is not None:
         raise RuntimeError("direct CPU import failed; raw sidecars retained") from cpu_failure
+    if poll_failure is not None:
+        raise RuntimeError("direct poll import failed; raw log retained") from poll_failure
 
 if __name__=="__main__":
     # pythonw has no standard streams. Keep one bounded per-run diagnostic log.
