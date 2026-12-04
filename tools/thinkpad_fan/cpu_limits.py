@@ -111,7 +111,7 @@ def init_cpu_limits(c):
         sha varchar primary key, segment varchar unique, status varchar, n integer)""")
 
 
-def import_cpu_limits(c, folder):
+def import_cpu_limits(c, folder, *, before_write=None):
     path = folder / "cpu-limits.json"
     if not path.is_file():
         return
@@ -160,6 +160,8 @@ def import_cpu_limits(c, folder):
                 *d.values(),
             )
         )
+    if before_write is not None:
+        before_write()
     c.execute("begin")
     try:
         if rows:
@@ -173,9 +175,9 @@ def import_cpu_limits(c, folder):
         raise
 
 
-def try_import_cpu_limits(c, folder):
+def try_import_cpu_limits(c, folder, *, before_write=None):
     try:
-        import_cpu_limits(c, folder)
+        import_cpu_limits(c, folder, before_write=before_write)
         return True
     except (ValueError, KeyError, TypeError, OSError) as e:
         print("CPU_LIMIT_IMPORT_REJECTED", folder.name, str(e)[:200], flush=True)

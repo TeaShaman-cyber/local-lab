@@ -363,7 +363,7 @@ def _etl_rows(sha, events):
     return rows,lost,buflost
 
 
-def import_trace(c,folder, *, mode="circular16MiB"):
+def import_trace(c,folder, *, mode="circular16MiB", before_write=None):
     from pyetwkit._core import EtlReader
     p=folder/"hardware.etl"
     if p.stat().st_size>32*1024**2:
@@ -377,6 +377,8 @@ def import_trace(c,folder, *, mode="circular16MiB"):
     if not events or len(events)>200000:
         raise RuntimeError("trace empty or exceeds event bound; retained")
     rows,lost,buflost=_etl_rows(h,events)
+    if before_write is not None:
+        before_write()
     c.execute("begin")
     try:
         insert(c,"events",["sha","ordinal","timestamp_ns","provider_id","provider_name","event_id","version","task","opcode","level","event"],rows)
@@ -389,6 +391,33 @@ def import_trace(c,folder, *, mode="circular16MiB"):
         c.execute("rollback")
         raise
     print("ETL",len(rows),"lost",lost,buflost,"drift_ns",drift,flush=True)
+
+def import_completed_segments(c, root):
+    from cpu_limits import try_import_cpu_limits
+
+    started = time.monotonic()
+    scans = segments = 0
+    scan_seconds = 0.0
+
+    def guard():
+        nonlocal scans, scan_seconds
+        begin = time.monotonic()
+        try:
+            check_room(root)
+        except OSError as exc:
+            raise RuntimeError("storage budget check unavailable") from exc
+        finally:
+            scans += 1
+            scan_seconds += time.monotonic() - begin
+
+    for folder in sorted((root/"etl").glob("segment-*")):
+        if (folder/"anchors.json").is_file():
+            segments += 1
+            import_trace(c, folder, before_write=guard)
+            try_import_cpu_limits(c, folder, before_write=guard)
+    print("ETL_IMPORT_TIMING", json.dumps({"segments": segments, "budget_scans": scans,
+          "budget_seconds": scan_seconds, "elapsed_seconds": time.monotonic()-started}), flush=True)
+
 
 def stage_thermal(c, cutoff_ns):
     try:
@@ -422,14 +451,10 @@ def main(argv=None, *, root=None, source=None):
         capture(root,a.seconds)
     mirror_data = {}
     cutoff_ns = time.time_ns() - 3600*10**9
+    check_room(root)
     with connect(root) as c:
         init(c)
-        for folder in sorted((root/"etl").glob("segment-*")):
-            check_room(root)
-            if (folder/"anchors.json").is_file():
-                import_trace(c,folder)
-                from cpu_limits import try_import_cpu_limits
-                try_import_cpu_limits(c,folder)
+        import_completed_segments(c, root)
         check_room(root)
         import_windows(c)
         import_polls(c,source)
