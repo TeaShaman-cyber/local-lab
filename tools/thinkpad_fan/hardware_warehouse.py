@@ -462,6 +462,16 @@ def import_direct_polls(root, source):
     return None
 
 
+def import_optional_acoustic(c, root):
+    # Optional exporter failure must not invalidate committed base telemetry.
+    if (root/"acoustic-import.enabled").is_file():
+        try:
+            from acoustic_ingest import import_optional
+            import_optional(c, root)
+        except Exception as exc:
+            print("ACOUSTIC_DEGRADED", str(exc)[:200], flush=True)
+
+
 def main(argv=None, *, root=None, source=None):
     root = ROOT if root is None else root
     source = SOURCE if source is None else source
@@ -496,13 +506,7 @@ def main(argv=None, *, root=None, source=None):
             import_polls(c,source)
             from r17_row_events import import_rows
             import_rows(c, root/"r17-row-spool")
-        # Optional exporter failure must not invalidate committed base telemetry.
-        if (root/"acoustic-import.enabled").is_file():
-            try:
-                from acoustic_ingest import import_optional
-                import_optional(c, root)
-            except Exception as exc:
-                print("ACOUSTIC_DEGRADED", str(exc)[:200], flush=True)
+        import_optional_acoustic(c, root)
         c.execute("checkpoint")
         print("WAREHOUSE",c.execute("select (select count(*) from events),(select count(*) from windows_events),(select count(*) from polls)").fetchone(),flush=True)
         if a.mirror_thermal:
