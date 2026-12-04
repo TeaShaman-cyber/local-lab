@@ -41,8 +41,8 @@ def read_batch(folder, raw=None):
             "cpu_batches": [(sha, folder.name, status, len(samples))]}
 
 
-def table_sql(table, rows, enrich):
-    cols, keys = FULL_SPECS[table]
+def table_sql(table, rows, enrich, *, specs=FULL_SPECS):
+    cols, keys = specs[table]
     target = "telemetry."+table
     stage = "stage_"+table
     buf = io.StringIO(newline="")
@@ -70,7 +70,7 @@ def table_sql(table, rows, enrich):
         +update
         +f"DO $$ BEGIN IF EXISTS (SELECT 1 FROM {stage} s LEFT JOIN {target} t ON {join} "
         f"WHERE t.{keys[0]} IS NULL OR t IS DISTINCT FROM s) "
-        "THEN RAISE EXCEPTION 'conflicting CPU evidence'; END IF; END $$;\n"
+        f"THEN RAISE EXCEPTION 'conflicting {table} evidence'; END IF; END $$;\n"
     )
 
 
