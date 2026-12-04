@@ -114,9 +114,12 @@ def main(argv=None):
         with db:
             for seq, frame in enumerate(frames):
                 record(db, capture, seq, frame)
+        esif_ok = sum(f["esif_status"] == "ok" for f in frames)
+        thm0_ok = sum(f["thm0_status"] == "ok" for f in frames)
         print(json.dumps({"capture": capture, "rows": len(frames),
-                          "esif_ok": sum(f["esif_status"]=="ok" for f in frames),
-                          "thm0_ok": sum(f["thm0_status"]=="ok" for f in frames)}))
+                          "esif_ok": esif_ok, "thm0_ok": thm0_ok}))
+        if not esif_ok and not thm0_ok:
+            raise SystemExit(2)
     finally:
         db.close()
 

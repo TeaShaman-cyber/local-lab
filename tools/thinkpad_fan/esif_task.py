@@ -1,4 +1,4 @@
-"""Register a finite, least-privilege ESIF observation pilot."""
+"""Register a finite ESIF observation pilot with explicit launch profile."""
 import argparse
 import csv
 import datetime as dt
@@ -13,7 +13,7 @@ from hardware_task import task_xml as warehouse_xml
 NAME = "Theseus ESIF Observation Pilot"
 
 
-def task_xml(sid, start, end, pythonw, script):
+def task_xml(sid, start, end, pythonw, script, *, elevated=False):
     if not sid.startswith("S-1-") or PureWindowsPath(pythonw).name.lower() != "pythonw.exe":
         raise ValueError("invalid principal or interpreter")
     if dt.datetime.fromisoformat(end) - dt.datetime.fromisoformat(start) != dt.timedelta(days=1):
@@ -29,7 +29,7 @@ def task_xml(sid, start, end, pythonw, script):
     trigger.insert(list(trigger).index(trigger.find(q("StartBoundary")))+1, boundary)
     fields = {
         "Interval": "PT1M", "StopAtDurationEnd": "true",
-        "RunLevel": "LeastPrivilege", "StartWhenAvailable": "false",
+        "RunLevel": "HighestAvailable" if elevated else "LeastPrivilege", "StartWhenAvailable": "false",
         "DisallowStartIfOnBatteries": "true", "StopIfGoingOnBatteries": "true",
         "ExecutionTimeLimit": "PT1M", "Command": str(pythonw),
         "Arguments": subprocess.list2cmdline([str(script)]),
@@ -43,7 +43,8 @@ def task_xml(sid, start, end, pythonw, script):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--register", action="store_true", required=True)
-    parser.parse_args(argv)
+    parser.add_argument("--elevated", action="store_true", help="Use the already authorized administrator launch context for WMI")
+    args = parser.parse_args(argv)
     if subprocess.run(["schtasks", "/Query", "/TN", NAME], capture_output=True).returncode == 0:
         raise RuntimeError("pilot task already exists; inspect before replacing")
     sid = next(csv.reader(subprocess.check_output(
@@ -56,7 +57,7 @@ def main(argv=None):
         raise RuntimeError("existing interpreter unavailable")
     path = ROOT/"pilot-task.xml"
     path.write_bytes(task_xml(sid, start.isoformat(), end.isoformat(), str(pythonw),
-                              str(Path(__file__).with_name("esif_store.py").resolve())))
+                              str(Path(__file__).with_name("esif_store.py").resolve()), elevated=args.elevated))
     subprocess.run(["schtasks", "/Create", "/TN", NAME, "/XML", str(path)], check=True)
 
 

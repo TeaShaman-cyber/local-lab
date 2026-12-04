@@ -343,3 +343,10 @@ SQL example: `SELECT datetime(start_ms/1000,'unixepoch'),d1,d2,d3,thm0_dk,esif_s
 Join with existing qualified warehouse records by UTC collection brackets and
 explicit time tolerance; no simultaneous sensor-conversion claim. The analytical
 join and source identity remain separate from acquisition. Raw data stays local.
+
+On L14, WMI access under the limited interactive token failed with 0x80041003.
+The operator-authorized administrator profile is reproduced with
+`python esif_task.py --register --elevated` from an already elevated session.
+Do not change WMI ACLs or UAC. The default profile remains least privilege.
+An entirely unavailable batch is retained for diagnosis and exits with code 2;
+partial availability remains explicit per source. See #370 for live evidence.

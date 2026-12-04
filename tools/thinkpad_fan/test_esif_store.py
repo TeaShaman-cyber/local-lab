@@ -136,3 +136,34 @@ def test_register_without_overwriting_existing_task(tmp_path, monkeypatch):
     monkeypatch.setattr(esif_task.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess([],0))
     with pytest.raises(RuntimeError, match='already exists'):
         esif_task.main(['--register'])
+
+
+def test_fully_unavailable_batch_persisted_but_returns_failure(tmp_path, monkeypatch):
+    import json
+    import subprocess
+
+    import esif_store
+
+    monkeypatch.setattr(esif_store, 'ROOT', tmp_path)
+    missing = dict(frame(), esif=None, thm0_dk=None, esif_status='unavailable', thm0_status='unavailable')
+    monkeypatch.setattr(esif_store.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess([],0,json.dumps([missing]),''))
+    with pytest.raises(SystemExit) as exc:
+        esif_store.main(['--samples','1'])
+    assert exc.value.code == 2
+    with sqlite3.connect(tmp_path/'observations.sqlite') as db:
+        assert db.execute('select esif_status,thm0_status from observations').fetchall() == [('unavailable','unavailable')]
+
+
+def test_explicit_admin_profile_preserves_other_task_fields():
+    import xml.etree.ElementTree as ET
+
+    from esif_task import task_xml
+    from hardware_task import NS
+
+    args = ('S-1-5-21-1', '2026-12-04T15:00:00', '2026-12-05T15:00:00', r'D:\warehouse\venv\Scripts\pythonw.exe', r'D:\warehouse\pilot\esif_store.py')
+    plain = ET.fromstring(task_xml(*args))
+    elevated = ET.fromstring(task_xml(*args, elevated=True))
+    level = elevated.find('.//{'+NS+'}RunLevel')
+    assert level.text == 'HighestAvailable'
+    level.text = 'LeastPrivilege'
+    assert ET.tostring(plain) == ET.tostring(elevated)
