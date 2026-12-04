@@ -90,3 +90,24 @@ replacement source routes are qualified. CPU/poll/ETL/acoustic migration is
 still outstanding; preserve original evidence and old reader compatibility
 until those sources are migrated. Do not equate the ESIF cutover with complete
 warehouse migration.
+
+## Direct CPU/RAPL/MMIO cutover
+
+Apply `002-cpu-full.sql` as database owner once to the existing volume (fresh
+Compose initialization includes it). It adds full-fidelity fields to the same
+energy/MMIO tables and the immutable CPU batch ledger. No new database or
+runtime UPDATE grants. With the old DB-to-DB mirror disabled, run `cpu_pg.py
+--enrich-history` once as the local deployment operator: the raw completed
+sidecars are decoded using the same validators as the old importer, all
+existing projected fields must agree, only absent new fields may be filled,
+and samples, MMIO and batch receipt commit together. Historical raw gaps or
+conflicting evidence block promotion; preserve files and inspect failures.
+Then enable `hardware_warehouse.py --cpu-postgres` in the existing task. It
+imports CPU sidecars before opening the legacy database for remaining sources,
+never writes CPU rows into DuckDB, and reports failure without falling back to
+a second SQL destination. Legacy CPU tables become historical. No parallel
+collector. Runtime uses existing SELECT/INSERT role, 10-file transactions,
+1 MiB sidecar cap, 1 GiB provisional PG database-size admission cap (not a
+hard WAL/volume bound). This flag cannot be combined with `--mirror-thermal`.
+Until other sources are migrated, ETL, polls, R17, Smart and acoustic still
+use legacy storage. Do not re-enable the old mirror after this schema upgrade.
