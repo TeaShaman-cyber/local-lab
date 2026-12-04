@@ -159,3 +159,121 @@ def test_main_keeps_sources_separate(tmp_path, monkeypatch, esif_only):
     monkeypatch.setattr(thermal_pg,"send",lambda table, rows:calls.append((table,rows)))
     thermal_pg.main()
     assert calls == [("esif",[("esif",)])] + ([] if esif_only else [("polls",[("polls",)])])
+
+
+def test_mirror_failure_is_recorded_without_losing_other_sources(tmp_path, monkeypatch):
+    import thermal_pg
+
+    monkeypatch.setattr(thermal_pg, "read_esif", lambda root, cutoff: [])
+    calls = []
+    def send(table, rows, **kwargs):
+        calls.append(table)
+        if table == "polls":
+            raise RuntimeError("unavailable")
+    monkeypatch.setattr(thermal_pg, "send", send)
+    thermal_pg.mirror_committed(tmp_path, {"polls": [], "energy": [], "mmio": []}, 0)
+    status = json.loads((tmp_path/"thermal-mirror-last.json").read_text())
+    assert status["result"] == "DEGRADED"
+    assert status["tables"]["polls"]["result"] == "EMPTY"
+    assert status["tables"]["energy"]["result"] == "EMPTY"
+    assert calls == []  # Empty inputs must not issue SQL writes.
+
+
+def test_mirror_receipt_preserves_source_time_and_independent_failure(tmp_path, monkeypatch):
+    import thermal_pg
+
+    row = ["a", 0, 1000, 1010, None, "ok", "ok", *range(8), 3352]
+    monkeypatch.setattr(thermal_pg, "read_esif", lambda root, cutoff: [row])
+    monkeypatch.setattr(thermal_pg, "send", lambda table, rows, **kwargs: None)
+    poll = [None] * len(SPECS["polls"][0])
+    poll[SPECS["polls"][0].index("wall_ns")] = 1100000000
+    thermal_pg.mirror_committed(tmp_path, {"polls": [poll], "energy": [], "mmio": []}, 0)
+    status = json.loads((tmp_path/"thermal-mirror-last.json").read_text())
+    assert status["tables"]["esif"]["last_source_ns"] == 1010000000
+    assert status["tables"]["polls"]["last_source_ns"] == 1100000000
+    assert status["tables"]["polls"]["result"] == "OK"
+    assert status["result"] == "DEGRADED"
+
+
+def test_mirror_send_failure_keeps_successful_sources(tmp_path, monkeypatch):
+    import thermal_pg
+
+    monkeypatch.setattr(thermal_pg, "read_esif", lambda root, cutoff: [])
+    poll = [None] * len(SPECS["polls"][0])
+    poll[SPECS["polls"][0].index("wall_ns")] = 1100000000
+    energy = [None] * len(SPECS["energy"][0])
+    energy[SPECS["energy"][0].index("end_ns")] = 1200000000
+    def send(table, rows, **kwargs):
+        if table == "polls":
+            raise RuntimeError("unavailable")
+    monkeypatch.setattr(thermal_pg, "send", send)
+    thermal_pg.mirror_committed(tmp_path, {"polls": [poll], "energy": [energy], "mmio": []}, 0)
+    status = json.loads((tmp_path/"thermal-mirror-last.json").read_text())
+    assert status["tables"]["polls"]["result"] == "FAILED"
+    assert status["tables"]["energy"]["result"] == "OK"
+
+
+def test_warehouse_mirror_runs_only_after_connection_closed(tmp_path, monkeypatch):
+    import hardware_warehouse as hw
+    import r17_row_events
+    import thermal_pg
+
+    state = {"open": False, "calls": []}
+
+    class Connection:
+        def __enter__(self):
+            state["open"] = True
+            return self
+
+        def __exit__(self, *exc):
+            state["open"] = False
+
+        def execute(self, sql):
+            state["calls"].append(sql)
+            return self
+
+        def fetchone(self):
+            return (0, 0, 0)
+
+    monkeypatch.setattr(hw, "connect", lambda root: Connection())
+    monkeypatch.setattr(hw, "check_room", lambda root: None)
+    monkeypatch.setattr(hw, "init", lambda conn: None)
+    monkeypatch.setattr(hw, "import_windows", lambda conn: None)
+    monkeypatch.setattr(hw, "import_polls", lambda conn, source: None)
+    monkeypatch.setattr(r17_row_events, "import_rows", lambda conn, root: None)
+
+    def stage(conn, cutoff):
+        assert state["open"]
+        assert "checkpoint" in state["calls"]
+        state["calls"].append("stage")
+        return {"polls": []}
+
+    def mirror(root, data, cutoff):
+        assert not state["open"]
+        assert data == {"polls": []}
+        state["calls"].append("mirror")
+
+    monkeypatch.setattr(thermal_pg, "read_warehouse", stage)
+    monkeypatch.setattr(thermal_pg, "mirror_committed", mirror)
+    hw.main(["--import-only"], root=tmp_path)
+    assert "stage" not in state["calls"] and "mirror" not in state["calls"]
+    hw.main(["--import-only", "--mirror-thermal"], root=tmp_path)
+    assert state["calls"][-2:] == ["stage", "mirror"]
+
+def test_send_honors_shared_deadline(monkeypatch):
+    import subprocess
+
+    import thermal_pg
+
+    calls = []
+    def run(args, **kw):
+        calls.append(kw["timeout"])
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(thermal_pg.subprocess, "run", run)
+    monkeypatch.setattr(thermal_pg.time, "monotonic", lambda: 10.0)
+    row = ["a", 0, 1000, 1010, None, "ok", "ok", *range(8), 3352]
+    thermal_pg.send("esif", [row], deadline=13.0)
+    assert calls == [3.0]
+    with pytest.raises(TimeoutError):
+        thermal_pg.send("esif", [row], deadline=10.0)
+    assert calls == [3.0]
