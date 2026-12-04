@@ -156,19 +156,20 @@ def pending_record(path, version, known):
 def pending_batches(root, known):
     batches = []
     rejected = 0
-    for version, source in SOURCES:
-        for path in sorted((root / source).glob("trace-*.json")):
-            if len(batches) >= MAX_NEW:
-                return batches, rejected
-            try:
-                batch = pending_record(path, version, known)
-            except (ValueError, TypeError, KeyError, OverflowError, OSError) as exc:
-                rejected += 1
-                if rejected <= 5:
-                    print("ACOUSTIC_REJECT", path.name, str(exc)[:160], flush=True)
-                continue
-            if batch is not None:
-                batches.append(batch)
+    candidates = ((version, path) for version, source in SOURCES
+                  for path in sorted((root / source).glob("trace-*.json")))
+    for version, path in candidates:
+        if len(batches) >= MAX_NEW:
+            break
+        try:
+            batch = pending_record(path, version, known)
+        except (ValueError, TypeError, KeyError, OverflowError, OSError) as exc:
+            rejected += 1
+            if rejected <= 5:
+                print("ACOUSTIC_REJECT", path.name, str(exc)[:160], flush=True)
+            continue
+        if batch is not None:
+            batches.append(batch)
     return batches, rejected
 
 
