@@ -1,0 +1,39 @@
+name: theseus-thermal-pg
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:f4610795587492cd4fb887c2dc3de301b813278bb6f616992061141b5f15ac36
+    container_name: theseus-thermal-postgres
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+    environment:
+      POSTGRES_DB: thermal
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=16"]
+    secrets:
+      - admin_password
+      - reader_password
+    volumes:
+      - thermal-data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/10-thermal.sql:ro
+    networks: [thermal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d thermal"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+secrets:
+  admin_password:
+    file: ${THERMAL_PG_SECRET_ROOT:?set local secret directory}/admin_password
+  reader_password:
+    file: ${THERMAL_PG_SECRET_ROOT:?set local secret directory}/reader_password
+volumes:
+  thermal-data:
+    name: theseus-thermal-pg-data
+networks:
+  thermal:
+    name: theseus-thermal-pg-net
+    internal: true
