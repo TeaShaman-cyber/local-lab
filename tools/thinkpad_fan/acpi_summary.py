@@ -73,9 +73,6 @@ def summarize_postgres(limit=3):
     if type(limit) is not int or not 1 <= limit <= 64:
         raise ValueError("limit must be an integer from 1 to 64")
     import cpu_pg
-    import duckdb
-    from hardware_warehouse import insert
-
     sql = f"""WITH recent AS (
         SELECT sha,started_ns,ended_ns,events_lost,buffers_lost,mode FROM telemetry.capture_batches
         ORDER BY started_ns DESC NULLS LAST,sha LIMIT {limit}
@@ -87,21 +84,34 @@ def summarize_postgres(limit=3):
               'GpeRegister',event #> '{{properties,GpeRegister}}',
               'UnexpectedEventMap',event #> '{{properties,UnexpectedEventMap}}')) AS event
         FROM telemetry.events e JOIN recent r USING(sha)
-        WHERE lower(trim(both '{{}}' from e.provider_id))='{PROVIDER}' LIMIT 200001
+        WHERE NOT EXISTS (SELECT 1 FROM telemetry.acpi_reports a WHERE a.sha=e.sha) AND lower(trim(both '{{}}' from e.provider_id))='{PROVIDER}' LIMIT 200001
     ) SELECT json_build_object(
         'captures',coalesce((SELECT json_agg(json_build_array(sha,started_ns,ended_ns,events_lost,buffers_lost,mode)) FROM recent),'[]'::json),
-        'events',coalesce((SELECT json_agg(json_build_array(sha,event_id,version,provider_id,event)) FROM projected),'[]'::json))"""
+        'events',coalesce((SELECT json_agg(json_build_array(sha,event_id,version,provider_id,event)) FROM projected),'[]'::json),
+        'reports',coalesce((SELECT json_agg(a.report) FROM telemetry.acpi_reports a JOIN recent r USING(sha)),'[]'::json))"""
     data=cpu_pg.psql("telemetry_reader",sql=sql,timeout=30)
     if len(data)>32*1024**2:
         raise ValueError("ACPI projection exceeds byte bound")
     rows=json.loads(data)
     if len(rows["events"])>200000:
         raise ValueError("ACPI projection exceeds event bound")
+    stored={r["sha"]:r for r in rows.get("reports",[])}
+    missing=[r for r in rows["captures"] if r[0] not in stored]
+    if missing:
+        legacy=summarize_rows(missing,rows["events"],limit)
+        stored.update((r["sha"],r) for r in legacy["captures"])
+    return {"schema":1,"captures":[stored[r[0]] for r in rows["captures"]]}
+
+
+def summarize_rows(captures, events, limit):
+    import duckdb
+    from hardware_warehouse import insert
+
     with duckdb.connect(config={"threads":1,"memory_limit":"256MB"}) as c:
         c.execute("CREATE TEMP TABLE capture_batches(sha VARCHAR,started_ns BIGINT,ended_ns BIGINT,events_lost BIGINT,buffers_lost BIGINT,mode VARCHAR)")
         c.execute("CREATE TEMP TABLE events(sha VARCHAR,event_id INTEGER,version INTEGER,provider_id VARCHAR,event JSON)")
-        insert(c,"capture_batches",["sha","started_ns","ended_ns","events_lost","buffers_lost","mode"],rows["captures"])
-        insert(c,"events",["sha","event_id","version","provider_id","event"],[(*r[:-1],json.dumps(r[-1])) for r in rows["events"]])
+        insert(c,"capture_batches",["sha","started_ns","ended_ns","events_lost","buffers_lost","mode"],captures)
+        insert(c,"events",["sha","event_id","version","provider_id","event"],[(*r[:-1],json.dumps(r[-1])) for r in events])
         return summarize(c,limit)
 
 

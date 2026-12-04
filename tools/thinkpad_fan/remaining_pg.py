@@ -7,8 +7,10 @@ import acoustic_ingest as acoustic
 import cpu_pg as pg
 import hardware_warehouse as hw
 import polls_pg
+from acpi_summary import summarize_rows
 
 SPECS = {
+    "acpi_reports": (("sha","schema_version","report"),("sha",)),
     "events": (tuple("sha ordinal timestamp_ns provider_id provider_name event_id version task opcode level event".split()),("sha","ordinal")),
     "imports": (("sha","source","bytes","n"),("sha",)),
     "capture_batches": (("sha","started_ns","ended_ns","events_lost","buffers_lost","mode"),("sha",)),
@@ -69,6 +71,14 @@ def trace_batch(folder, sha):
     }
 
 
+def compact_trace(folder, sha):
+    batch=trace_batch(folder,sha)
+    rows=batch.pop("events")
+    report=summarize_rows(batch["capture_batches"],[(r[0],r[5],r[6],r[3],r[-1]) for r in rows],1)
+    batch["acpi_reports"]=[(sha,report["schema"],report["captures"][0])]
+    return batch
+
+
 def known_traces():
     return set(json.loads(pg.psql("telemetry_reader",sql="""SELECT coalesce(json_agg(sha),'[]'::json)
         FROM (SELECT sha FROM telemetry.imports UNION SELECT sha FROM telemetry.etl_archive) t""")))
@@ -83,8 +93,8 @@ def import_traces(root):
         sha=trace_identity(folder)
         if sha in known:
             continue
-        size_admission(True)
-        deliver(trace_batch(folder,sha),etl=True)
+        size_admission(False)
+        deliver(compact_trace(folder,sha))
         known.add(sha)
         total+=1
     print("ETL_POSTGRES",total,flush=True)

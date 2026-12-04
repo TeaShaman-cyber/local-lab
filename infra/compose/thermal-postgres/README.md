@@ -160,3 +160,20 @@ the existing DuckDB aggregate runs in memory; no persistent analytical DB.
 Keep the existing least-privilege task settings, verify its access without
 changing permissions. Other device profiles unchanged. Full-direct task and
 spool XML can be reproduced with the explicit PostgreSQL flag.
+
+### Compact ETL projection (supersedes full-event continuous import)
+
+Apply `005-etl-projection.sql` to the existing volume. New trace transactions
+retain original SHA, file path/size, full decoded event count (`imports.n`),
+loss metadata and qualified anchors; they store the version-1 ACPI summary in
+`acpi_reports` rather than duplicating every decoded event in PostgreSQL.
+The existing bounded DuckDB aggregation runs only in memory. An import with
+an `acpi_reports` receipt is summary-only: `events` is not a complete trace
+history. Previously committed full events and old archive remain unchanged.
+For event-level investigations reopen the original ETL, verify its SHA, and
+use the existing bounded decoder on demand. No automatic deletion or new
+persistent database. The ACPI reader uses a single PostgreSQL snapshot and
+combines stored summaries with the existing analytical projection of older
+full events. Its output format and qualification rules remain unchanged.
+Global database admission and raw storage reserve still apply; the old
+full-event relation limit no longer blocks summary-only ingestion.
