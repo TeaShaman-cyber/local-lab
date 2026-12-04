@@ -60,3 +60,11 @@ sidecar. `ETL_IMPORT_TIMING` logs completed-segment count, budget scan count,
 scan duration and total stage duration. This optimization does not guarantee
 five-minute cadence or eliminate all historical rereads; measure the deployed
 cycle before enabling the mirror. Other device-specific import loops unchanged.
+
+For a new warehouse task, the versioned installer accepts `--source` pointing
+to the existing absolute directory of the reviewed release (containing
+`hardware_warehouse.py`), with optional `--mirror-thermal`. Default configuration
+is unchanged; existing tasks are not replaced. Select and verify the source
+revision independently before registration. The opt-in is not evidence that the
+mirror has completed. Existing-task updates retain the original XML for rollback
+and require readback of action, principal, triggers and settings.
