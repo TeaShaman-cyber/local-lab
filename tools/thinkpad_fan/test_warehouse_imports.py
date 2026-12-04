@@ -35,8 +35,10 @@ def test_trace_retains_loss_and_only_qualified_anchor(tmp_path, monkeypatch, dri
     calls = trace_fixture(tmp_path, monkeypatch, drift=drift)
     with duckdb.connect() as c:
         h.init(c)
-        h.import_trace(c, tmp_path)
-        h.import_trace(c, tmp_path)
+        checks = []
+        h.import_trace(c, tmp_path, before_write=lambda: checks.append(True))
+        h.import_trace(c, tmp_path, before_write=lambda: checks.append(True))
+        assert checks == [True]
         assert len(calls) == 1
         assert c.execute("select events_lost,buffers_lost from capture_batches").fetchall() == [(3, 2)]
         ns, raw = c.execute("select timestamp_ns,event from events").fetchone()

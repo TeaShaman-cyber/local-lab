@@ -50,3 +50,13 @@ existing scheduler action is unchanged; do not extend execution limits merely
 to hide an overloaded importer. Docker control remains an administrative
 boundary; SQL roles do not isolate a user with full Docker daemon control.
 The direct scanner attachment remains unverified; refusal cause UNKNOWN.
+
+L14 ETL import budget (#373): retain the admission check before capture and
+before opening the warehouse, plus the later import-phase guard. Historical
+segments still undergo SHA-256 identity checks (CPU conflicts still rejected).
+Only new ETL/CPU transactions invoke the per-write disk budget check; an
+unavailable budget probe aborts rather than being classified as a malformed
+sidecar. `ETL_IMPORT_TIMING` logs completed-segment count, budget scan count,
+scan duration and total stage duration. This optimization does not guarantee
+five-minute cadence or eliminate all historical rereads; measure the deployed
+cycle before enabling the mirror. Other device-specific import loops unchanged.

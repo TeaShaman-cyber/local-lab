@@ -35,8 +35,10 @@ def test_import_is_idempotent_and_preserves_raw(tmp_path):
     f.mkdir()
     (f / "cpu-limits.json").write_text(json.dumps({"schema": 1, "samples": [fixture()], "status": "ok"}))
     with duckdb.connect() as c:
-        import_cpu_limits(c, f)
-        import_cpu_limits(c, f)
+        checks = []
+        import_cpu_limits(c, f, before_write=lambda: checks.append(True))
+        import_cpu_limits(c, f, before_write=lambda: checks.append(True))
+        assert checks == [True]
         assert c.execute("select count(*),sum(pl1_w),bool_and(pl1_active) from cpu_limit_samples").fetchone() == (
             1,
             15,
