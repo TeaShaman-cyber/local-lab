@@ -183,3 +183,48 @@ fn initially_busy_mailbox_cannot_be_hidden_by_later_idle() {
     ]);
     assert_eq!(classify(&trace, true), Verdict::Unknown(Reason::Handshake));
 }
+
+#[test]
+fn command_flag_without_burst_is_still_unexpected() {
+    let mut trace = normal();
+    trace[5].byte = 9;
+    assert_eq!(
+        classify(&trace, true),
+        Verdict::Unknown(Reason::UnexpectedContext)
+    );
+}
+
+#[test]
+fn command_or_address_incomplete_handshake_rejected() {
+    for index in [2, 4] {
+        let mut trace = normal();
+        trace[index].byte |= 2;
+        assert_eq!(classify(&trace, true), Verdict::Unknown(Reason::Handshake));
+    }
+}
+
+#[test]
+fn equal_timestamp_is_allowed_by_clock_contract() {
+    let mut trace = normal();
+    trace[1].at_ns = trace[0].at_ns;
+    assert_eq!(classify(&trace, true), Verdict::Candidate { raw: 72 });
+}
+
+#[test]
+fn ready_persists_through_multiple_samples_before_disappearance() {
+    use Phase::*;
+    let trace = events(&[
+        (Pre, 0),
+        (Command, 8),
+        (Address, 1),
+        (Response, 1),
+        (Response, 0),
+        (Response, 1),
+        (Data, 72),
+        (Post, 0),
+    ]);
+    assert_eq!(
+        classify(&trace, true),
+        Verdict::Unknown(Reason::ReadyDisappeared)
+    );
+}

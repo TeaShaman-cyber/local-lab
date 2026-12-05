@@ -42,9 +42,24 @@ selected from the existing Ubuntu package repository. It is not claimed to
 be the latest release or the final Windows production toolchain. No crates
 beyond the standard library; unsafe code forbidden. Dedicated CI runs the
 same checks on Linux and Windows. Existing Python QA remains in place.
-Rust coverage, mutation testing, CRAP and Sonar analysis are not yet established;
+Rust QA includes LLVM source coverage, RCA cyclomatic complexity and an advisory
+line-coverage CRAP proxy, plus cargo-mutants 25.3.1 over src/*.rs. The replay
+parser has direct positive and negative tests; its mutation scope is not yet
+included. Coverage scope includes src and examples (including inline example
+tests), not integration-test files. Stable LLVM 17 does not report branch
+coverage here. Reports retain scope and source SHA; no unmeasured functions are
+assigned a zero CRAP value. RCA v0.0.25 archive hash pinned from the retrieved
+release asset, not an independent publisher checksum. The mutation shards use
+zero-based indices 0..7, with survivors reported as advisory and execution
+failures/timeouts rejected. Existing Sonar advisory imports Python coverage only;
+Rust coverage import and a cross-language acceptance policy remain pending.
 Python metrics do not cover this crate. No hardware or Windows adapter
 acceptance is inferred from these tests.
+
+Local Linux coverage: set RUST_CODE_ANALYSIS to the RCA executable and run
+python3 qa/coverage.py /path/to/empty/output (outside the crate), with matching
+LLVM_COV and LLVM_PROFDATA (default llvm-cov-17 and llvm-profdata-17).
+The CI workflow documents exact tool versions and binary digests.
 
 ## Migration
 

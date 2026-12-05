@@ -5,6 +5,7 @@ use theseus_thermal_core::{
 
 struct Port {
     time: u64,
+    clock_step: u64,
     statuses: VecDeque<u8>,
     writes: Vec<&'static str>,
     reads: usize,
@@ -14,6 +15,7 @@ impl Port {
     fn new(status: &[u8]) -> Self {
         Self {
             time: 0,
+            clock_step: 0,
             statuses: status.iter().copied().collect(),
             writes: vec![],
             reads: 0,
@@ -24,6 +26,7 @@ impl Port {
 impl ObservationPort for Port {
     type Error = &'static str;
     fn now_ns(&mut self) -> u64 {
+        self.time += self.clock_step;
         self.time
     }
     fn status(&mut self) -> Result<u8, Self::Error> {
@@ -134,4 +137,49 @@ fn payload_failure_remains_unknown() {
 fn empty_budget_rejected() {
     assert!(Budget::new(0, 1).is_none());
     assert!(Budget::new(100, 0).is_none());
+}
+
+#[test]
+fn early_ready_remains_ready_and_is_read_once() {
+    let mut p = Port::new(&[0, 8, 1, 1, 0]);
+    let r = observe(&mut p, Offset::TachHigh, budget());
+    assert_eq!(r.verdict, Verdict::Candidate { raw: 72 });
+    assert_eq!(p.reads, 1);
+}
+
+#[test]
+fn elapsed_time_is_relative_to_nonzero_clock_origin() {
+    let mut p = Port::new(&[0, 8, 0, 1, 0]);
+    p.time = 1_000_000;
+    let r = observe(&mut p, Offset::Temperature, budget());
+    assert_eq!(r.started_ns, 1_000_000);
+    assert_eq!(r.events[0].at_ns, 100);
+    assert_eq!(r.verdict, Verdict::Candidate { raw: 72 });
+}
+
+#[test]
+fn post_busy_wait_exhausts_budget_instead_of_admitting_payload() {
+    let mut p = Port::new(&[0, 8, 0, 1, 2, 2]);
+    let r = observe(&mut p, Offset::Temperature, Budget::new(10_000, 2).unwrap());
+    assert_eq!(r.error, Some(ObserveError::Budget));
+    assert_eq!(r.verdict, Verdict::Unknown(Reason::Handshake));
+    assert_eq!(p.reads, 1);
+}
+
+#[test]
+fn deadline_is_rechecked_before_starting_command() {
+    let mut p = Port::new(&[0, 8, 0, 1, 0]);
+    p.clock_step = 100;
+    let r = observe(&mut p, Offset::Temperature, Budget::new(350, 8).unwrap());
+    assert_eq!(r.error, Some(ObserveError::Budget));
+    assert!(p.writes.is_empty());
+    assert_eq!(p.reads, 0);
+}
+
+#[test]
+fn multiple_ready_observations_do_not_cancel_evidence_of_disappearance() {
+    let mut p = Port::new(&[0, 8, 3, 1, 0, 1, 0]);
+    let r = observe(&mut p, Offset::Temperature, budget());
+    assert_eq!(r.verdict, Verdict::Unknown(Reason::ReadyDisappeared));
+    assert_eq!(p.reads, 0);
 }
