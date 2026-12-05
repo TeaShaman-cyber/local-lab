@@ -81,7 +81,7 @@ class E490WslTest(unittest.TestCase):
             with patch("sys.argv", args), patch.object(e.cpu_pg, "psql"), \
                  patch.object(e, "run", return_value={"result": "OK", "stages": {}}) as run:
                 self.assertEqual(e.main(), 0)
-                run.assert_called_once_with(root, 30, capture=False, cpu_seconds=0, acoustic=False)
+                run.assert_called_once_with(root, 30, capture=False, cpu_seconds=0, acoustic=False, esif=False)
             receipt = (root / "warehouse" / "wsl-warehouse-last.json").read_text()
             self.assertIn('"result": "OK"', receipt)
 
@@ -188,6 +188,25 @@ class E490WslTest(unittest.TestCase):
             self.assertEqual(call.call_args.kwargs["env"]["THESEUS_ESIF_CHANNELS"], "7")
             with self.assertRaises(ValueError):
                 esif_store.collect_frames(1, 1, channels=6)
+
+
+    def test_esif_wsl_transport_reuses_transaction(self):
+        with patch.object(e, "psql") as send:
+            e.send_esif("esif", [("a", 0, 1, 2, None, "ok", "ok",
+                                  46, 41, 40, 0, 71, 59, 59, None, 3532)])
+            self.assertIn(b"INSERT INTO telemetry.esif", send.call_args.kwargs["data"])
+            self.assertIn(b'""d7"":null', send.call_args.kwargs["data"])
+
+    def test_esif_stage_uses_existing_capture(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(e.hw, "check_room"), patch.object(e.hw, "capture", return_value=Path("segment-1")), \
+                 patch.object(e.polls, "import_log"), patch.object(e.remaining, "import_windows"), \
+                 patch.object(e, "import_traces", return_value=(0, 0, 0)), \
+                 patch.object(e, "collect_esif", return_value="capture-id") as collect:
+                result = e.run(root, 30, esif=True)
+            collect.assert_called_once_with(root / "warehouse")
+            self.assertEqual(result["stages"]["esif_capture"]["detail"], "capture-id")
 
 
 if __name__ == "__main__":

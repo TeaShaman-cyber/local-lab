@@ -7,9 +7,11 @@ import time
 from pathlib import Path
 
 import cpu_pg
+import esif_pg
 import hardware_warehouse as hw
 import polls_pg as polls
 import remaining_pg as remaining
+import thermal_pg
 from cpu_limits import collect_interval
 from cpu_limits_windows import MmioReader, PlatformReader, Reader
 
@@ -98,7 +100,24 @@ def collect_cpu(warehouse, seconds):
             "mmio_ok": sum(row.get("mmio", {}).get("status") == "ok" for row in batch["samples"])}
 
 
-def run(root, seconds, *, capture=True, cpu_seconds=0, acoustic=False):
+def send_esif(table, rows, *, deadline=None):
+    if table != "esif":
+        raise ValueError("unsupported ESIF table")
+    timeout = 30 if deadline is None else min(30, deadline-time.monotonic())
+    if timeout <= 0:
+        raise TimeoutError("ESIF import deadline reached")
+    psql("telemetry_ingest", data=thermal_pg.batch_sql(table, rows).encode(), timeout=timeout)
+
+
+def collect_esif(warehouse):
+    try:
+        return esif_pg.run_capture(warehouse / "esif-observations" / "raw", 5, 2,
+                                   channels=7, sender=send_esif)
+    except SystemExit as exc:
+        raise RuntimeError("ESIF and THM0 unavailable; raw batch retained") from exc
+
+
+def run(root, seconds, *, capture=True, cpu_seconds=0, acoustic=False, esif=False):
     warehouse = root / "warehouse"
     status = {"result": "OK", "stages": {}}
     operations = [
@@ -112,6 +131,12 @@ def run(root, seconds, *, capture=True, cpu_seconds=0, acoustic=False):
         if capture:
             operations.append(("cpu_capture", lambda: collect_cpu(warehouse, cpu_seconds)))
         operations.append(("cpu_import", lambda: cpu_pg.import_completed(warehouse / "cpu-msr")))
+    if esif:
+        if capture:
+            operations.append(("esif_capture", lambda: collect_esif(warehouse)))
+        elif (warehouse / "esif-observations" / "raw").is_dir():
+            operations.append(("esif_import", lambda: esif_pg.deliver_pending(
+                warehouse / "esif-observations" / "raw", time.monotonic()+57, sender=send_esif)))
     if acoustic:
         operations.append(("acoustic_import", lambda: remaining.import_acoustic(warehouse)))
     hw.check_room(warehouse)
@@ -136,6 +161,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--cpu-seconds", type=int, default=0)
     parser.add_argument("--acoustic", action="store_true")
+    parser.add_argument("--esif", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--catalog-legacy", action="store_true")
     mode.add_argument("--import-only", action="store_true")
@@ -154,7 +180,7 @@ def main():
         with (warehouse / "wsl-warehouse-run.log").open("w", encoding="utf-8", buffering=1) as log, \
                 contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             status.update(run(args.root, args.seconds, capture=not args.import_only,
-                              cpu_seconds=args.cpu_seconds, acoustic=args.acoustic))
+                              cpu_seconds=args.cpu_seconds, acoustic=args.acoustic, esif=args.esif))
     except Exception as exc:
         status["error"] = str(exc)[:1000]
     finally:
