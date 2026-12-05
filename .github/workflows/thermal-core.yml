@@ -49,7 +49,7 @@ jobs:
           tools="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
           export LLVM_COV="$tools/llvm-cov" LLVM_PROFDATA="$tools/llvm-profdata"
           archive="$RUNNER_TEMP/rca.tar.gz"
-          curl --fail --location --retry 2 https://github.com/mozilla/rust-code-analysis/releases/download/v0.0.25/rust-code-analysis-linux-cli-x86_64.tar.gz -o "$archive"
+          curl --proto '=https' --proto-redir '=https' --fail --location --retry 2 https://github.com/mozilla/rust-code-analysis/releases/download/v0.0.25/rust-code-analysis-linux-cli-x86_64.tar.gz -o "$archive"
           echo "9ec2a217b8ff191e02dab5d5f2eee6158b63fd975c532b2c5d67c2e6c7249894  $archive" | sha256sum -c -
           mkdir "$RUNNER_TEMP/rca"
           tar -xzf "$archive" -C "$RUNNER_TEMP/rca"
@@ -86,7 +86,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           rustup toolchain install 1.75.0 --profile minimal
           archive="$RUNNER_TEMP/mutants.tar.gz"
-          curl --fail --location --retry 2 https://github.com/sourcefrog/cargo-mutants/releases/download/v25.3.1/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz -o "$archive"
+          curl --proto '=https' --proto-redir '=https' --fail --location --retry 2 https://github.com/sourcefrog/cargo-mutants/releases/download/v25.3.1/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz -o "$archive"
           echo "be41e6f74b633452fb17ef3b6b6113e180130f7b5693863b400c58b39e476726  $archive" | sha256sum -c -
           mkdir "$RUNNER_TEMP/mutants-bin"
           tar -xzf "$archive" -C "$RUNNER_TEMP/mutants-bin"
