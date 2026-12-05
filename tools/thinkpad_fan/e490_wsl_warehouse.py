@@ -98,7 +98,7 @@ def collect_cpu(warehouse, seconds):
             "mmio_ok": sum(row.get("mmio", {}).get("status") == "ok" for row in batch["samples"])}
 
 
-def run(root, seconds, *, capture=True, cpu_seconds=0):
+def run(root, seconds, *, capture=True, cpu_seconds=0, acoustic=False):
     warehouse = root / "warehouse"
     status = {"result": "OK", "stages": {}}
     operations = [
@@ -112,13 +112,16 @@ def run(root, seconds, *, capture=True, cpu_seconds=0):
         if capture:
             operations.append(("cpu_capture", lambda: collect_cpu(warehouse, cpu_seconds)))
         operations.append(("cpu_import", lambda: cpu_pg.import_completed(warehouse / "cpu-msr")))
+    if acoustic:
+        operations.append(("acoustic_import", lambda: remaining.import_acoustic(warehouse)))
     hw.check_room(warehouse)
     for name, operation in operations:
         try:
             result = operation()
             status["stages"][name] = {"result": "OK", "detail": result}
             if ((name == "traces" and any(result[1:]))
-                    or (name == "cpu_capture" and result["status"] != "ok")):
+                    or (name == "cpu_capture" and result["status"] != "ok")
+                    or (name == "acoustic_import" and result[1])):
                 status["stages"][name]["result"] = "DEGRADED"
                 status["result"] = "DEGRADED"
         except Exception as exc:
@@ -132,6 +135,7 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--cpu-seconds", type=int, default=0)
+    parser.add_argument("--acoustic", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--catalog-legacy", action="store_true")
     mode.add_argument("--import-only", action="store_true")
@@ -150,7 +154,7 @@ def main():
         with (warehouse / "wsl-warehouse-run.log").open("w", encoding="utf-8", buffering=1) as log, \
                 contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             status.update(run(args.root, args.seconds, capture=not args.import_only,
-                              cpu_seconds=args.cpu_seconds))
+                              cpu_seconds=args.cpu_seconds, acoustic=args.acoustic))
     except Exception as exc:
         status["error"] = str(exc)[:1000]
     finally:

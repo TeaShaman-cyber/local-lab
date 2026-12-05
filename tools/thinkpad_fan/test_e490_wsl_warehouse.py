@@ -81,7 +81,7 @@ class E490WslTest(unittest.TestCase):
             with patch("sys.argv", args), patch.object(e.cpu_pg, "psql"), \
                  patch.object(e, "run", return_value={"result": "OK", "stages": {}}) as run:
                 self.assertEqual(e.main(), 0)
-                run.assert_called_once_with(root, 30, capture=False, cpu_seconds=0)
+                run.assert_called_once_with(root, 30, capture=False, cpu_seconds=0, acoustic=False)
             receipt = (root / "warehouse" / "wsl-warehouse-last.json").read_text()
             self.assertIn('"result": "OK"', receipt)
 
@@ -155,6 +155,19 @@ class E490WslTest(unittest.TestCase):
             self.assertEqual(status["result"], "DEGRADED")
             self.assertEqual(status["stages"]["cpu_import"]["detail"], 1)
             deliver.assert_called_once_with(root / "warehouse" / "cpu-msr")
+
+    def test_acoustic_import_is_independent_and_reports_rejections(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(e.hw, "check_room"), patch.object(e.polls, "import_log"), \
+                 patch.object(e.remaining, "import_windows"), \
+                 patch.object(e, "import_traces", return_value=(0, 0, 0)), \
+                 patch.object(e.remaining, "import_acoustic", return_value=(2, 1)) as importer:
+                result = e.run(root, 30, capture=False, acoustic=True)
+            importer.assert_called_once_with(root / "warehouse")
+            self.assertEqual(result["stages"]["acoustic_import"]["result"], "DEGRADED")
+            self.assertEqual(result["result"], "DEGRADED")
+
 
 if __name__ == "__main__":
     unittest.main()

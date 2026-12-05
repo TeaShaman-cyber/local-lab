@@ -244,8 +244,11 @@ C:/Theseus/E490/msr-probe-348; do not replace TPFan modules or its driver.
 CPU-only batches are kept under warehouse/cpu-msr/etl, published by directory
 rename, then replayed via the existing CPU importer. MMIO unavailability is
 explicit and does not invalidate successful MSR samples. Separate CPU capture
-and import stages preserve pending evidence on failure. ESIF/acoustics remain
-absent. Do not mount active PostgreSQL data files across runtimes.
+and import stages preserve pending evidence on failure. ESIF remains absent. Optional --acoustic imports only compact local summaries
+using the existing marker and importer; no microphone access in the warehouse.
+Use the existing acoustic_continuous.py with --root C:/Theseus/E490/warehouse
+and an explicit bounded --expires, pinned endpoint, and separate interactive
+least-privilege scheduled task. No retained PCM or network transfer. Do not mount active PostgreSQL data files across runtimes.
 
 After exact-source runtime verification, switch only the existing E490 Hardware
 Warehouse task action to the reviewed script (--root C:/Theseus/E490 --seconds
