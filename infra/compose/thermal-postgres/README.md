@@ -217,3 +217,34 @@ change after verification; no raw information is discarded. Not a backup
 against disk failure; no guarantee of directory durability across sudden
 power loss. No automatic compression schedule or retention deletion. Current
 storage admission/reserve and evidence sidecars remain unchanged.
+
+## E490 native WSL profile (#348)
+
+Use Ubuntu-24.04 WSL2 with native PostgreSQL 16 (no Docker). The dedicated
+fresh cluster uses Unix sockets only (listen_addresses = ''), local peer map
+from the Windows operator's WSL user to telemetry_ingest and telemetry_reader,
+and no password. Apply init.sql with only the reader_password directive removed
+and the reader role created without PASSWORD, followed by 002–005 as owner.
+Keep the default PostgreSQL admin peer rule, reject both application roles on
+other databases. Configure 64 MiB shared buffers, 20 connections, 4 MiB work_mem;
+retain pre-change pg_hba/pg_ident/postgresql.conf backups. Verify both roles,
+reader transaction_read_only, no TCP listener and schema before import.
+
+Run e490_wsl_warehouse.py --root C:/Theseus/E490 --catalog-legacy once in
+an idle window, then --import-only. Existing original poll log, ETL and legacy
+DuckDB remain in place. Catalog only committed historic capture identities,
+replay latest three and new complete traces into compact ACPI reports.
+Incomplete captures are retained and reported degraded but do not block later
+complete traces. At most 12 uncommitted complete captures per cycle; remainder
+reported pending. Windows EventLog and poll import are independent stages.
+No CPU sidecar or ESIF/acoustic collection added by this profile; missing
+channels stay absent. Do not mount active PostgreSQL data files across runtimes.
+
+After exact-source runtime verification, switch only the existing E490 Hardware
+Warehouse task action to the reviewed script (--root C:/Theseus/E490 --seconds
+30), retain triggers/principal/settings and original XML for rollback. WSL
+must be registered to that task's user. Status wsl-warehouse-last.json and
+wsl-warehouse-run.log are separate from legacy receipts. Restore original task
+action to roll back; never delete the original evidence or PG data. DB admission
+1 GiB and Windows raw storage budget/reserve unchanged; these are admission
+bounds, not hard disk quotas. This profile does not control the fan.

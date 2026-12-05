@@ -1,0 +1,133 @@
+"""E490 Windows acquisition to local WSL PostgreSQL; no live DuckDB writer."""
+import argparse
+import contextlib
+import json
+import subprocess
+import time
+from pathlib import Path
+
+import cpu_pg
+import hardware_warehouse as hw
+import polls_pg as polls
+import remaining_pg as remaining
+
+DISTRO = "Ubuntu-24.04"
+ROLES = ("telemetry_reader", "telemetry_ingest")
+TRACE_LIMIT = 12
+
+
+def psql(role, *, sql=None, data=None, timeout=30):
+    """Same transaction contract as cpu_pg.psql, with local peer authentication."""
+    if role not in ROLES or (sql is not None and data is not None):
+        raise ValueError("unsupported WSL SQL operation")
+    args = ["wsl.exe", "-d", DISTRO, "--", "psql", "-X", "-q", "-U", role,
+            "-d", "thermal", "-v", "ON_ERROR_STOP=1", "-At"]
+    if sql is not None:
+        args += ["-c", sql]
+    result = subprocess.run(args, input=data, capture_output=True, timeout=timeout,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode:
+        raise RuntimeError("WSL PostgreSQL operation failed: " +
+                           result.stderr.decode(errors="replace")[-1000:])
+    return result.stdout
+
+
+def catalog_legacy(root):
+    """Record only already-committed historical E490 traces, preserving original files."""
+    import duckdb
+    with duckdb.connect(str(root / "hardware.duckdb"), read_only=True) as conn:
+        rows = conn.execute("""SELECT i.sha,i.source,i.bytes,i.n FROM imports i
+            JOIN capture_batches c USING(sha)
+            WHERE i.sha NOT IN (SELECT sha FROM capture_batches
+                ORDER BY started_ns DESC NULLS LAST,sha LIMIT 3)
+            ORDER BY i.sha""").fetchall()
+    if any(len(r[0]) != 64 for r in rows):
+        raise ValueError("invalid archive identity")
+    remaining.deliver({"etl_archive": rows})
+    return len(rows)
+
+
+def import_capture(folder, sha):
+    batch = remaining.compact_trace(folder, sha)
+    mode = "acpi-only/circular16MiB"
+    batch["capture_batches"] = [(*row[:-1], mode) for row in batch["capture_batches"]]
+    for _, _, report in batch["acpi_reports"]:
+        report["mode"] = mode
+    remaining.deliver(batch)
+
+
+def import_traces(root):
+    known = remaining.known_traces()
+    count = incomplete = pending = 0
+    for folder in sorted((root / "acpi-etl").glob("segment-*")):
+        if not (folder / "anchors.json").is_file():
+            incomplete += 1
+            continue
+        sha = remaining.trace_identity(folder)
+        if sha in known:
+            continue
+        if count >= TRACE_LIMIT:
+            pending += 1
+            continue
+        import_capture(folder, sha)
+        known.add(sha)
+        count += 1
+    return count, incomplete, pending
+
+
+def run(root, seconds, *, capture=True):
+    warehouse = root / "warehouse"
+    status = {"result": "OK", "stages": {}}
+    operations = [
+        ("polls", lambda: polls.import_log(warehouse, root / "TPFan" / "TPFanControl.log")),
+        ("windows_events", remaining.import_windows),
+    ]
+    if capture:
+        operations.append(("capture", lambda: str(hw.capture(warehouse, seconds, acpi_only=True).name)))
+    operations.append(("traces", lambda: import_traces(warehouse)))
+    hw.check_room(warehouse)
+    for name, operation in operations:
+        try:
+            result = operation()
+            status["stages"][name] = {"result": "OK", "detail": result}
+            if name == "traces" and any(result[1:]):
+                status["stages"][name]["result"] = "DEGRADED"
+                status["result"] = "DEGRADED"
+        except Exception as exc:
+            status["stages"][name] = {"result": "FAILED", "error": str(exc)[:1000]}
+            status["result"] = "DEGRADED"
+    return status
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--seconds", type=int, default=30)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--catalog-legacy", action="store_true")
+    mode.add_argument("--import-only", action="store_true")
+    args = parser.parse_args()
+    if not 1 <= args.seconds <= 240:
+        parser.error("seconds must be 1..240")
+    cpu_pg.psql = psql  # Explicit process-local transport; L14 Docker route unchanged.
+    warehouse = args.root / "warehouse"
+    if args.catalog_legacy:
+        print("CATALOG", catalog_legacy(warehouse))
+        return 0
+    status = {"started_ns": time.time_ns(), "result": "FAILED", "mode": "wsl-postgres"}
+    try:
+        with (warehouse / "wsl-warehouse-run.log").open("w", encoding="utf-8", buffering=1) as log, \
+                contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            status.update(run(args.root, args.seconds, capture=not args.import_only))
+    except Exception as exc:
+        status["error"] = str(exc)[:1000]
+    finally:
+        status["ended_ns"] = time.time_ns()
+        tmp = warehouse / "wsl-warehouse-last.tmp"
+        tmp.write_text(json.dumps(status), encoding="utf-8")
+        tmp.replace(warehouse / "wsl-warehouse-last.json")
+    return 0 if status["result"] == "OK" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
