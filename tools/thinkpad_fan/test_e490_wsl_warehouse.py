@@ -180,6 +180,7 @@ class E490WslTest(unittest.TestCase):
 
     def test_e490_esif_collection_explicit_profile(self):
         import json
+
         import esif_store
         frame = {"start_ms": 1, "end_ms": 2, "esif": [46, 41, 40, 0, 71, 59, 59],
                  "esif_status": "ok", "thm0_status": "ok", "thm0_dk": 3532}
