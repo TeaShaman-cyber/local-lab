@@ -10,6 +10,8 @@ import cpu_pg
 import hardware_warehouse as hw
 import polls_pg as polls
 import remaining_pg as remaining
+from cpu_limits import collect_interval
+from cpu_limits_windows import MmioReader, PlatformReader, Reader
 
 DISTRO = "Ubuntu-24.04"
 ROLES = ("telemetry_reader", "telemetry_ingest")
@@ -75,7 +77,28 @@ def import_traces(root):
     return count, incomplete, pending
 
 
-def run(root, seconds, *, capture=True):
+def collect_cpu(warehouse, seconds):
+    """Reuse the L14 readers, validator and immutable CPU sidecar schema."""
+    modules = warehouse.parent / "msr-probe-348"
+    msr = Reader()
+    msr.module = modules / "IntelMSR-0.2.12.bin"
+    mmio = MmioReader()
+    mmio.module = modules / "IntelMCHBAR-0.2.12.bin"
+    target = warehouse / "cpu-msr" / "etl"
+    identity = str(time.time_ns())
+    pending = target / ("pending-" + identity)
+    pending.mkdir(parents=True)
+    begin = hw.anchor()
+    batch = collect_interval(seconds, lambda: PlatformReader(lambda: msr, lambda: mmio))
+    end = hw.anchor()
+    (pending / "cpu-limits.json").write_text(json.dumps(batch), encoding="utf-8")
+    (pending / "anchors.json").write_text(json.dumps([begin, end]), encoding="utf-8")
+    pending.rename(target / ("segment-" + identity))
+    return {"status": batch["status"], "samples": len(batch["samples"]),
+            "mmio_ok": sum(row.get("mmio", {}).get("status") == "ok" for row in batch["samples"])}
+
+
+def run(root, seconds, *, capture=True, cpu_seconds=0):
     warehouse = root / "warehouse"
     status = {"result": "OK", "stages": {}}
     operations = [
@@ -85,12 +108,17 @@ def run(root, seconds, *, capture=True):
     if capture:
         operations.append(("capture", lambda: str(hw.capture(warehouse, seconds, acpi_only=True).name)))
     operations.append(("traces", lambda: import_traces(warehouse)))
+    if cpu_seconds:
+        if capture:
+            operations.append(("cpu_capture", lambda: collect_cpu(warehouse, cpu_seconds)))
+        operations.append(("cpu_import", lambda: cpu_pg.import_completed(warehouse / "cpu-msr")))
     hw.check_room(warehouse)
     for name, operation in operations:
         try:
             result = operation()
             status["stages"][name] = {"result": "OK", "detail": result}
-            if name == "traces" and any(result[1:]):
+            if ((name == "traces" and any(result[1:]))
+                    or (name == "cpu_capture" and result["status"] != "ok")):
                 status["stages"][name]["result"] = "DEGRADED"
                 status["result"] = "DEGRADED"
         except Exception as exc:
@@ -103,12 +131,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--seconds", type=int, default=30)
+    parser.add_argument("--cpu-seconds", type=int, default=0)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--catalog-legacy", action="store_true")
     mode.add_argument("--import-only", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.seconds <= 240:
         parser.error("seconds must be 1..240")
+    if not 0 <= args.cpu_seconds <= 180:
+        parser.error("cpu-seconds must be 0..180")
     cpu_pg.psql = psql  # Explicit process-local transport; L14 Docker route unchanged.
     warehouse = args.root / "warehouse"
     if args.catalog_legacy:
@@ -118,7 +149,8 @@ def main():
     try:
         with (warehouse / "wsl-warehouse-run.log").open("w", encoding="utf-8", buffering=1) as log, \
                 contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
-            status.update(run(args.root, args.seconds, capture=not args.import_only))
+            status.update(run(args.root, args.seconds, capture=not args.import_only,
+                              cpu_seconds=args.cpu_seconds))
     except Exception as exc:
         status["error"] = str(exc)[:1000]
     finally:

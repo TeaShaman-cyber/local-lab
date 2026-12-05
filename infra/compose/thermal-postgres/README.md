@@ -237,12 +237,20 @@ replay latest three and new complete traces into compact ACPI reports.
 Incomplete captures are retained and reported degraded but do not block later
 complete traces. At most 12 uncommitted complete captures per cycle; remainder
 reported pending. Windows EventLog and poll import are independent stages.
-No CPU sidecar or ESIF/acoustic collection added by this profile; missing
-channels stay absent. Do not mount active PostgreSQL data files across runtimes.
+Optional --cpu-seconds (0 by default, maximum 180) reuses the L14 CPU reader,
+interval collector, sidecar validation and PostgreSQL importer. Stage signed
+IntelMSR/IntelMCHBAR 0.2.12 modules with their existing pinned digests under
+C:/Theseus/E490/msr-probe-348; do not replace TPFan modules or its driver.
+CPU-only batches are kept under warehouse/cpu-msr/etl, published by directory
+rename, then replayed via the existing CPU importer. MMIO unavailability is
+explicit and does not invalidate successful MSR samples. Separate CPU capture
+and import stages preserve pending evidence on failure. ESIF/acoustics remain
+absent. Do not mount active PostgreSQL data files across runtimes.
 
 After exact-source runtime verification, switch only the existing E490 Hardware
 Warehouse task action to the reviewed script (--root C:/Theseus/E490 --seconds
-30), retain triggers/principal/settings and original XML for rollback. WSL
+30, optional --cpu-seconds 120 for an initial five-minute-cycle pilot), retain
+triggers/principal/settings and original XML for rollback. WSL
 must be registered to that task's user. Status wsl-warehouse-last.json and
 wsl-warehouse-run.log are separate from legacy receipts. Restore original task
 action to roll back; never delete the original evidence or PG data. DB admission

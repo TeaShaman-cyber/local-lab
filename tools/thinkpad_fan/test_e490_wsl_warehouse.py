@@ -81,7 +81,7 @@ class E490WslTest(unittest.TestCase):
             with patch("sys.argv", args), patch.object(e.cpu_pg, "psql"), \
                  patch.object(e, "run", return_value={"result": "OK", "stages": {}}) as run:
                 self.assertEqual(e.main(), 0)
-                run.assert_called_once_with(root, 30, capture=False)
+                run.assert_called_once_with(root, 30, capture=False, cpu_seconds=0)
             receipt = (root / "warehouse" / "wsl-warehouse-last.json").read_text()
             self.assertIn('"result": "OK"', receipt)
 
@@ -129,6 +129,32 @@ class E490WslTest(unittest.TestCase):
         with patch("sys.argv", ["profile", "--root", "test", "--seconds", "0"]):
             with self.assertRaises(SystemExit):
                 e.main()
+
+    def test_cpu_sidecar_reuses_donor_schema_and_import(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            batch = {"schema": 1, "status": "unavailable", "samples": []}
+            with patch.object(e.hw, "anchor", side_effect=[{"tick_before": 1}, {"tick_before": 2}]), \
+                 patch.object(e, "collect_interval", return_value=batch):
+                result = e.collect_cpu(root, 12)
+            self.assertEqual(result["status"], "unavailable")
+            folders = list((root / "cpu-msr" / "etl").glob("segment-*"))
+            self.assertEqual(len(folders), 1)
+            self.assertTrue((folders[0] / "anchors.json").is_file())
+            self.assertEqual(e.cpu_pg.read_batch(folders[0])["cpu_batches"][0][-2:], ("unavailable", 0))
+
+    def test_cpu_import_survives_capture_failure(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(e.hw, "check_room"), patch.object(e.hw, "capture", return_value=Path("segment-1")), \
+                 patch.object(e.polls, "import_log"), patch.object(e.remaining, "import_windows"), \
+                 patch.object(e, "import_traces", return_value=(0,0,0)), \
+                 patch.object(e, "collect_cpu", side_effect=RuntimeError("MSR")), \
+                 patch.object(e.cpu_pg, "import_completed", return_value=1) as deliver:
+                status = e.run(root, 30, cpu_seconds=12)
+            self.assertEqual(status["result"], "DEGRADED")
+            self.assertEqual(status["stages"]["cpu_import"]["detail"], 1)
+            deliver.assert_called_once_with(root / "warehouse" / "cpu-msr")
 
 if __name__ == "__main__":
     unittest.main()
