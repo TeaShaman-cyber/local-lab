@@ -1,0 +1,114 @@
+name: Thermal core Rust QA
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: thermal-core-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/thermal-core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.75.0 --profile minimal --component clippy --component rustfmt
+      - name: Offline tests
+        run: cargo +1.75.0 test --locked --offline --all-targets
+      - name: Format
+        run: cargo +1.75.0 fmt --check
+      - name: Clippy
+        run: cargo +1.75.0 clippy --locked --offline --all-targets -- -D warnings
+
+      - name: Rust coverage and complexity
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          RUSTUP_TOOLCHAIN: 1.75.0
+        run: |
+          set -euo pipefail
+          rustup component add llvm-tools-preview --toolchain 1.75.0
+          tools="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+          export LLVM_COV="$tools/llvm-cov" LLVM_PROFDATA="$tools/llvm-profdata"
+          archive="$RUNNER_TEMP/rca.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --fail --location --retry 2 https://github.com/mozilla/rust-code-analysis/releases/download/v0.0.25/rust-code-analysis-linux-cli-x86_64.tar.gz -o "$archive"
+          echo "9ec2a217b8ff191e02dab5d5f2eee6158b63fd975c532b2c5d67c2e6c7249894  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/rca"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/rca"
+          export RUST_CODE_ANALYSIS="$RUNNER_TEMP/rca/rust-code-analysis-cli"
+          python3 qa/coverage.py "$RUNNER_TEMP/rust-quality"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: rust-quality
+          path: ${{ runner.temp }}/rust-quality
+          if-no-files-found: error
+          retention-days: 14
+  mutations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/thermal-core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and install pinned tools
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          rustup toolchain install 1.75.0 --profile minimal
+          archive="$RUNNER_TEMP/mutants.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --fail --location --retry 2 https://github.com/sourcefrog/cargo-mutants/releases/download/v25.3.1/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz -o "$archive"
+          echo "be41e6f74b633452fb17ef3b6b6113e180130f7b5693863b400c58b39e476726  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/mutants-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/mutants-bin"
+          echo "$RUNNER_TEMP/mutants-bin" >> "$GITHUB_PATH"
+      - name: Mutation shard (advisory survivors)
+        env:
+          RUSTUP_TOOLCHAIN: 1.75.0
+          SHARD: ${{ matrix.shard }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/mutation"
+          printf '%s\n' "$EXPECTED_SHA" > "$RUNNER_TEMP/mutation/source-sha.txt"
+          rc=0
+          cargo mutants --file 'src/*.rs' --shard "$SHARD/8" --jobs 2 --timeout 30 --build-timeout 60 -C=--offline -C=--locked --output "$RUNNER_TEMP/mutation" --no-times || rc=$?
+          test "$rc" -eq 0 || test "$rc" -eq 2
+          test -s "$RUNNER_TEMP/mutation/mutants.out/outcomes.json"
+          python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); assert a["total_mutants"]>0 and a["timeout"]==0; print({k:v for k,v in a.items() if k!="outcomes"})' "$RUNNER_TEMP/mutation/mutants.out/outcomes.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: rust-mutation-${{ matrix.shard }}
+          path: ${{ runner.temp }}/mutation
+          if-no-files-found: error
+          retention-days: 14
