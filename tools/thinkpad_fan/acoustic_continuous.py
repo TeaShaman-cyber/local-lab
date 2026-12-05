@@ -210,8 +210,9 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--expires", type=int, required=True)
+    parser.add_argument("--root", type=Path, default=Path("D:/theseus-hardware"))
     args = parser.parse_args()
-    root = Path("D:/theseus-hardware")
+    root = args.root
     if sys.stdout is None or sys.stderr is None:
         with open("NUL", "w", encoding="utf-8") as sink:
             sys.stdout = sys.stderr = sink
