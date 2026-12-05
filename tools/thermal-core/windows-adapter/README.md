@@ -21,7 +21,9 @@ Preparation reads the Windows BIOS registry identity and hashes at most
 
 - Each observation takes the existing `Global\\Access_EC` cooperating mutex
   non-blockingly, opens the existing PawnIO device, loads the exact verified
-  module and performs one bounded read through the core.
+  module and performs one bounded read through the core. The IOCTL device type
+  and function numbers match PawnIO's public `PawnIO/include/pawnio_um.h`
+  definitions (41394, 0x821 and 0x841; METHOD_BUFFERED / FILE_ANY_ACCESS).
 - The mutex is released after that one observation, including on error. It is
   not held while the observer is idle, so it does not monopolize the baseline
   reader.

@@ -78,7 +78,7 @@ impl Lease {
         let name = wide(name);
         // SAFETY: no custom security descriptor; valid NUL-terminated name.
         let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
-        if handle.is_null() {
+        if handle == 0 {
             return Err(AdapterError::Os(io::Error::last_os_error()));
         }
         let mut lease = Self {
@@ -149,7 +149,7 @@ impl Port {
         // throughout synchronous I/O; bytes-returned is non-null. No overlapped I/O.
         let ok = unsafe {
             DeviceIoControl(
-                self.file.as_raw_handle(),
+                self.file.as_raw_handle() as HANDLE,
                 code,
                 input.as_ptr().cast(),
                 input.len() as u32,
