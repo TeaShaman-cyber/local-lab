@@ -169,5 +169,26 @@ class E490WslTest(unittest.TestCase):
             self.assertEqual(result["result"], "DEGRADED")
 
 
+    def test_e490_seven_esif_values_preserve_missing_channel(self):
+        import esif_store
+        frame = {"start_ms": 1, "end_ms": 2, "esif": [46, 41, 40, 0, 71, 59, 59],
+                 "esif_status": "ok", "thm0_status": "ok", "thm0_dk": 3532}
+        row = esif_store.frame_row("test", 0, frame)
+        self.assertEqual(row[7:], (46, 41, 40, 0, 71, 59, 59, None, 3532))
+        with self.assertRaises(ValueError):
+            esif_store.frame_row("test", 0, dict(frame, esif=[1]*6))
+
+    def test_e490_esif_collection_explicit_profile(self):
+        import json
+        import esif_store
+        frame = {"start_ms": 1, "end_ms": 2, "esif": [46, 41, 40, 0, 71, 59, 59],
+                 "esif_status": "ok", "thm0_status": "ok", "thm0_dk": 3532}
+        with patch.object(esif_store.subprocess, "run", return_value=Mock(stdout=json.dumps([frame]))) as call:
+            self.assertEqual(esif_store.collect_frames(1, 1, channels=7), [frame])
+            self.assertEqual(call.call_args.kwargs["env"]["THESEUS_ESIF_CHANNELS"], "7")
+            with self.assertRaises(ValueError):
+                esif_store.collect_frames(1, 1, channels=6)
+
+
 if __name__ == "__main__":
     unittest.main()

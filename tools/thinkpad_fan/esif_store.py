@@ -27,6 +27,8 @@ COLLECT = r"""
 $ErrorActionPreference='Stop'
 $count=[int]$env:THESEUS_ESIF_COUNT
 $interval=[int]$env:THESEUS_ESIF_INTERVAL
+$channels=[int]$env:THESEUS_ESIF_CHANNELS
+if($channels -notin @(7,8)){throw "invalid ESIF channel count"}
 if($count -lt 1 -or $count -gt 10 -or $interval -lt 1 -or $interval -gt 5){throw "invalid observation limits"}
 $rows=@()
 for($i=0;$i -lt $count;$i++){
@@ -36,7 +38,7 @@ for($i=0;$i -lt $count;$i++){
     $v=@(Get-CimInstance -Namespace root/wmi -ClassName EsifDeviceInformation -OperationTimeoutSec 3 |
       Where-Object {$_.InstanceName -like 'PCI\VEN_8086&DEV_1903*'} | Sort-Object InstanceName)
     $keys=@($v | ForEach-Object {$_.InstanceName.Split('_')[-1]})
-    if($v.Count -eq 8 -and ($keys -join ',') -eq '0,1,2,3,4,5,6,7' -and
+    if($v.Count -eq $channels -and ($keys -join ',') -eq ((0..($channels-1)) -join ',') -and
        @($v | Where-Object {$null -eq $_.Temperature}).Count -eq 0){
       $esif=@($v | ForEach-Object {[long]$_.Temperature}); $es='ok'
     }
@@ -85,12 +87,12 @@ def frame_row(capture, seq, frame):
         raise ValueError("invalid collection bracket")
     if es not in ("ok", "unavailable") or zs not in ("ok", "unavailable"):
         raise ValueError("invalid source status")
-    if ((es == "ok" and (not isinstance(values, list) or len(values) != 8 or not all(map(integer, values))))
+    if ((es == "ok" and (not isinstance(values, list) or len(values) not in (7, 8) or not all(map(integer, values))))
             or (es == "unavailable" and values is not None)
             or (zs == "ok" and not integer(zone))
             or (zs == "unavailable" and zone is not None)):
         raise ValueError("invalid source values")
-    return (capture, seq, start, end, None, es, zs, *(values if values is not None else [None]*8), zone)
+    return (capture, seq, start, end, None, es, zs, *(values + [None]*(8-len(values)) if values is not None else [None]*8), zone)
 
 
 def record(db, capture, seq, frame):
@@ -98,8 +100,11 @@ def record(db, capture, seq, frame):
                frame_row(capture, seq, frame))
 
 
-def collect_frames(samples, interval, *, timeout=58):
-    env = dict(os.environ, THESEUS_ESIF_COUNT=str(samples), THESEUS_ESIF_INTERVAL=str(interval))
+def collect_frames(samples, interval, *, timeout=58, channels=8):
+    if channels not in (7, 8):
+        raise ValueError("invalid ESIF channel count")
+    env = dict(os.environ, THESEUS_ESIF_COUNT=str(samples), THESEUS_ESIF_INTERVAL=str(interval),
+               THESEUS_ESIF_CHANNELS=str(channels))
     result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", COLLECT],
                             capture_output=True, text=True, timeout=timeout, check=True, env=env,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
