@@ -2,7 +2,9 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
+
 import e490_wsl_warehouse as e
+
 
 class E490WslTest(unittest.TestCase):
     def test_transport_local_roles_only(self):
