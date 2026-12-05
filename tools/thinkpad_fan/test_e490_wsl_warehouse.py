@@ -41,5 +41,94 @@ class E490WslTest(unittest.TestCase):
                 self.assertEqual(status["result"],"DEGRADED")
                 poll.assert_called_once_with(root/"warehouse",root/"TPFan"/"TPFanControl.log")
 
+    def test_sql_failure_and_ambiguous_input(self):
+        with patch.object(e.subprocess, "run", return_value=Mock(
+                returncode=1, stderr=b"database unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "database unavailable"):
+                e.psql("telemetry_reader", sql="select 1")
+        with self.assertRaises(ValueError):
+            e.psql("telemetry_ingest", sql="select 1", data=b"test")
+
+    def test_capture_projection_preserves_e490_mode(self):
+        batch = {"capture_batches": [("sha", 1, 2, 0, 0, "circular16MiB")],
+                 "acpi_reports": [("sha", 1, {"sha": "sha", "mode": "circular16MiB"})]}
+        with patch.object(e.remaining, "compact_trace", return_value=batch), \
+             patch.object(e.remaining, "deliver") as deliver:
+            e.import_capture(Path("segment-1"), "sha")
+            result = deliver.call_args.args[0]
+            self.assertEqual(result["capture_batches"][0][-1], "acpi-only/circular16MiB")
+            self.assertEqual(result["acpi_reports"][0][2]["mode"], "acpi-only/circular16MiB")
+
+    def test_capture_budget_reports_backlog(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for n in range(3):
+                folder = root / "acpi-etl" / f"segment-{n}"
+                folder.mkdir(parents=True)
+                (folder / "anchors.json").touch()
+            with patch.object(e, "TRACE_LIMIT", 1), \
+                 patch.object(e.remaining, "known_traces", return_value=set()), \
+                 patch.object(e.remaining, "trace_identity", side_effect=["a", "b", "c"]), \
+                 patch.object(e, "import_capture") as deliver:
+                self.assertEqual(e.import_traces(root), (1, 0, 2))
+                self.assertEqual(deliver.call_count, 1)
+
+    def test_status_and_receipt_on_import_only(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "warehouse").mkdir()
+            args = ["profile", "--root", str(root), "--import-only"]
+            with patch("sys.argv", args), patch.object(e.cpu_pg, "psql"), \
+                 patch.object(e, "run", return_value={"result": "OK", "stages": {}}) as run:
+                self.assertEqual(e.main(), 0)
+                run.assert_called_once_with(root, 30, capture=False)
+            receipt = (root / "warehouse" / "wsl-warehouse-last.json").read_text()
+            self.assertIn('"result": "OK"', receipt)
+
+    def test_failure_receipt(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "warehouse").mkdir()
+            with patch("sys.argv", ["profile", "--root", str(root)]), \
+                 patch.object(e.cpu_pg, "psql"), patch.object(e, "run", side_effect=RuntimeError("disk budget")):
+                self.assertEqual(e.main(), 1)
+            receipt = (root / "warehouse" / "wsl-warehouse-last.json").read_text()
+            self.assertIn('"result": "FAILED"', receipt)
+            self.assertIn("disk budget", receipt)
+
+    def test_catalog_uses_committed_keys_only(self):
+        conn = Mock()
+        conn.execute.return_value.fetchall.return_value = [("a" * 64, "file", 12, 3)]
+        db = Mock()
+        db.connect.return_value.__enter__ = Mock(return_value=conn)
+        db.connect.return_value.__exit__ = Mock(return_value=False)
+        with patch.dict("sys.modules", {"duckdb": db}), patch.object(e.remaining, "deliver") as deliver:
+            self.assertEqual(e.catalog_legacy(Path("warehouse")), 1)
+            self.assertIn("JOIN capture_batches", conn.execute.call_args.args[0])
+            deliver.assert_called_once_with({"etl_archive": [("a" * 64, "file", 12, 3)]})
+            conn.execute.return_value.fetchall.return_value = [("bad", "file", 12, 3)]
+            with self.assertRaises(ValueError):
+                e.catalog_legacy(Path("warehouse"))
+            self.assertEqual(deliver.call_count, 1)
+
+    def test_import_only_reports_incomplete_trace(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(e.hw, "check_room"), patch.object(e.hw, "capture") as capture, \
+                 patch.object(e.polls, "import_log"), patch.object(e, "import_traces", return_value=(1, 1, 0)), \
+                 patch.object(e.remaining, "import_windows"):
+                status = e.run(root, 30, capture=False)
+                self.assertEqual(status["result"], "DEGRADED")
+                self.assertEqual(status["stages"]["traces"]["result"], "DEGRADED")
+                capture.assert_not_called()
+
+    def test_main_catalog_and_invalid_interval(self):
+        with patch("sys.argv", ["profile", "--root", "test", "--catalog-legacy"]), \
+             patch.object(e.cpu_pg, "psql"), patch.object(e, "catalog_legacy", return_value=2):
+            self.assertEqual(e.main(), 0)
+        with patch("sys.argv", ["profile", "--root", "test", "--seconds", "0"]):
+            with self.assertRaises(SystemExit):
+                e.main()
+
 if __name__ == "__main__":
     unittest.main()
