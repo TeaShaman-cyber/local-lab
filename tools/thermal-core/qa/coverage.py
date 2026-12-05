@@ -74,6 +74,16 @@ def main():
                      if line.startswith("{")]
         objects = sorted({a["executable"] for a in artifacts
                           if a.get("reason") == "compiler-artifact" and a.get("executable")})
+        # Exercise the real CLI, not merely its empty Rust test harness.
+        run(["cargo", "build", "--locked", "--offline", "--example", "replay"], env=env)
+        executable = work / "target" / "debug" / "examples" / "replay"
+        sample = ("1 pre_ready:0:0 command_ibf_clear:1:8 address_ibf_clear:2:0 "
+                  "obf_wait:3:1 data_read:4:72 post_clear:5:0\ninvalid\n")
+        expected = "Candidate { raw: 72 }\nUnknown(Malformed)\n"
+        result = run([str(executable)], env=env, input=sample, text=True, stdout=subprocess.PIPE)
+        if result.stdout != expected:
+            raise RuntimeError("replay CLI output mismatch")
+        objects.append(str(executable))
         profiles = sorted(str(p) for p in work.glob("*.profraw"))
         if not objects or not profiles:
             raise RuntimeError("missing executed binaries/profiles")

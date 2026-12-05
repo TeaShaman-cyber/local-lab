@@ -127,4 +127,9 @@ fn inspect(events: &[Event], completed: bool) -> Result<u8, Reason> {
 }
 
 mod observe;
-pub use observe::{observe, Budget, Observation, ObservationPort, ObserveError, Offset};
+pub use observe::{
+    Budget, Observation, ObservationPort, ObservationSession, ObserveError, Offset, Quarantined,
+};
+
+mod replay;
+pub use replay::parse_replay;

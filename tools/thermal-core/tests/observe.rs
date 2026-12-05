@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use theseus_thermal_core::{
-    observe, Budget, Event, ObservationPort, ObserveError, Offset, Phase, Reason, Verdict,
+    Budget, Event, Observation, ObservationPort, ObservationSession, ObserveError, Offset, Phase,
+    Reason, Verdict,
 };
 
 struct Port {
@@ -10,6 +11,7 @@ struct Port {
     writes: Vec<&'static str>,
     reads: usize,
     fail_data: bool,
+    panic_data: bool,
 }
 impl Port {
     fn new(status: &[u8]) -> Self {
@@ -20,6 +22,7 @@ impl Port {
             writes: vec![],
             reads: 0,
             fail_data: false,
+            panic_data: false,
         }
     }
 }
@@ -46,12 +49,16 @@ impl ObservationPort for Port {
     fn data(&mut self) -> Result<u8, Self::Error> {
         self.time += 100;
         self.reads += 1;
+        assert!(!self.panic_data, "scripted backend panic");
         if self.fail_data {
             Err("io")
         } else {
             Ok(72)
         }
     }
+}
+fn observe(p: &mut Port, offset: Offset, budget: Budget) -> Observation {
+    ObservationSession::new(p).observe(offset, budget).unwrap()
 }
 fn budget() -> Budget {
     Budget::new(10_000, 8).unwrap()
@@ -182,4 +189,71 @@ fn multiple_ready_observations_do_not_cancel_evidence_of_disappearance() {
     let r = observe(&mut p, Offset::Temperature, budget());
     assert_eq!(r.verdict, Verdict::Unknown(Reason::ReadyDisappeared));
     assert_eq!(p.reads, 0);
+}
+
+#[test]
+fn session_allows_next_read_after_candidate() {
+    let mut p = Port::new(&[0, 8, 0, 1, 0, 0, 8, 0, 1, 0]);
+    {
+        let mut s = ObservationSession::new(&mut p);
+        assert!(matches!(
+            s.observe(Offset::Temperature, budget()).unwrap().verdict,
+            Verdict::Candidate { .. }
+        ));
+        assert!(matches!(
+            s.observe(Offset::TachLow, budget()).unwrap().verdict,
+            Verdict::Candidate { .. }
+        ));
+    }
+    assert_eq!(p.reads, 2);
+    assert_eq!(p.writes.len(), 4);
+}
+
+#[test]
+fn session_quarantines_after_uncertain_transaction_even_if_later_idle() {
+    let mut p = Port::new(&[0, 8, 0, 0, 0, 8, 0, 1, 0]);
+    {
+        let mut s = ObservationSession::new(&mut p);
+        let r = s
+            .observe(Offset::Temperature, Budget::new(10_000, 1).unwrap())
+            .unwrap();
+        assert_eq!(r.verdict, Verdict::Unknown(Reason::ReadyNotObserved));
+        assert!(s.observe(Offset::TachLow, budget()).is_err());
+        assert!(s.observe(Offset::TachHigh, budget()).is_err());
+    }
+    assert_eq!(p.writes, ["read", "address"]);
+    assert_eq!(p.reads, 0);
+    assert_eq!(p.statuses.len(), 5);
+}
+
+#[test]
+fn session_quarantines_on_busy_preamble_without_touching_mailbox() {
+    let mut p = Port::new(&[1, 0, 8, 0, 1, 0]);
+    {
+        let mut s = ObservationSession::new(&mut p);
+        assert_eq!(
+            s.observe(Offset::FanMode, budget()).unwrap().verdict,
+            Verdict::Unknown(Reason::UnexpectedContext)
+        );
+        assert!(s.observe(Offset::Temperature, budget()).is_err());
+    }
+    assert!(p.writes.is_empty());
+    assert_eq!(p.reads, 0);
+    assert_eq!(p.statuses.len(), 5);
+}
+
+#[test]
+fn session_stays_quarantined_after_backend_panic() {
+    let mut p = Port::new(&[0, 8, 0, 1, 0]);
+    p.panic_data = true;
+    {
+        let mut s = ObservationSession::new(&mut p);
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = s.observe(Offset::Temperature, budget());
+        }));
+        assert!(failed.is_err());
+        assert!(s.observe(Offset::TachLow, budget()).is_err());
+    }
+    assert_eq!(p.reads, 1);
+    assert_eq!(p.writes, ["read", "address"]);
 }

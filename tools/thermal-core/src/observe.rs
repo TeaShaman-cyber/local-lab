@@ -143,7 +143,7 @@ impl<P: ObservationPort> Reader<'_, P> {
 /// Execute one observation with no drain, retry, or actuator operations.
 /// The supplied port is currently only exercised with scripted test doubles.
 /// A failure does not establish that the interface is idle or safe to reuse.
-pub fn observe<P: ObservationPort>(port: &mut P, offset: Offset, budget: Budget) -> Observation {
+fn observe<P: ObservationPort>(port: &mut P, offset: Offset, budget: Budget) -> Observation {
     let start = port.now_ns();
     let mut reader = Reader {
         port,
@@ -161,5 +161,39 @@ pub fn observe<P: ObservationPort>(port: &mut P, offset: Offset, budget: Budget)
         events: reader.events,
         verdict,
         error,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quarantined;
+
+/// A cooperating-reader session. The caller must hold its external lease
+/// throughout this object's lifetime and must not create a fresh session
+/// after uncertainty without an independently established recovery boundary.
+pub struct ObservationSession<'a, P> {
+    port: &'a mut P,
+    quarantined: bool,
+}
+
+impl<'a, P: ObservationPort> ObservationSession<'a, P> {
+    pub fn new(port: &'a mut P) -> Self {
+        Self {
+            port,
+            quarantined: false,
+        }
+    }
+
+    /// No reset or retry. Quarantine is set before any backend call, including
+    /// a call that panics, and cleared only for a complete candidate.
+    pub fn observe(&mut self, offset: Offset, budget: Budget) -> Result<Observation, Quarantined> {
+        if self.quarantined {
+            return Err(Quarantined);
+        }
+        self.quarantined = true;
+        let result = observe(self.port, offset, budget);
+        if result.error.is_none() && matches!(result.verdict, Verdict::Candidate { .. }) {
+            self.quarantined = false;
+        }
+        Ok(result)
     }
 }

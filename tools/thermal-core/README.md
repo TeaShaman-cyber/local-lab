@@ -7,13 +7,16 @@ and Warehouse remain independent. No new driver or live port adapter is included
 
 ## Contract
 
-- `observe` executes one abstract READ transaction on a caller-supplied
+- `ObservationSession::observe` executes one abstract READ transaction on a caller-supplied
   `ObservationPort` with a whole-operation monotonic time budget and a finite
   poll count per phase. It does not drain, retry, switch layouts, expose fan
   setting writes or consume a response after missing readiness or unexpected
   context.
-- The caller must hold a cooperating-reader lease and must not reuse an
-  uncertain interface automatically after failure. Rust's mutable borrow
+- The session quarantines itself before starting a transaction and clears that
+  state only after a complete candidate. No reset; failures and backend panics
+  inhibit subsequent calls within the same session. The caller must hold a
+  cooperating-reader lease and must not create a new session on an uncertain
+  interface without an independently established recovery boundary. Rust's mutable borrow
   is not ownership of the OS EC. The core cannot cancel a blocking backend call.
 - `classify` also admits recorded, phase-ordered traces. An unexpected CMD/BURST
   context, stale or missing OBF, disappearance of observed readiness, invalid
@@ -44,9 +47,9 @@ beyond the standard library; unsafe code forbidden. Dedicated CI runs the
 same checks on Linux and Windows. Existing Python QA remains in place.
 Rust QA includes LLVM source coverage, RCA cyclomatic complexity and an advisory
 line-coverage CRAP proxy, plus cargo-mutants 25.3.1 over src/*.rs. The replay
-parser has direct positive and negative tests; its mutation scope is not yet
-included. Coverage scope includes src and examples (including inline example
-tests), not integration-test files. Stable LLVM 17 does not report branch
+parser is now a library module with positive and negative tests and is included
+in the mutation scope. Coverage scope includes src and examples, not
+integration-test files. Stable LLVM 17 does not report branch
 coverage here. Reports retain scope and source SHA; no unmeasured functions are
 assigned a zero CRAP value. RCA v0.0.25 archive hash pinned from the retrieved
 release asset, not an independent publisher checksum. The mutation shards use
