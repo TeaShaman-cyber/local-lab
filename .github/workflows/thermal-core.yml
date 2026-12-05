@@ -46,6 +46,16 @@ jobs:
         run: cargo +1.75.0 fmt --manifest-path windows-adapter/Cargo.toml -- --check
       - name: Windows adapter Clippy
         run: cargo +1.75.0 clippy --locked --offline --all-targets --manifest-path windows-adapter/Cargo.toml -- -D warnings
+      - name: Build read-only E490 profile checker (no driver or EC access)
+        if: matrix.os == 'windows-latest'
+        run: cargo +1.75.0 build --locked --offline --release --example e490-profile-check --manifest-path windows-adapter/Cargo.toml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'windows-latest'
+        with:
+          name: e490-profile-check-windows-x64
+          path: tools/thermal-core/windows-adapter/target/release/examples/e490-profile-check.exe
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Rust coverage and complexity
         if: matrix.os == 'ubuntu-latest'

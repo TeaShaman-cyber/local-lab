@@ -15,7 +15,10 @@ replace a driver, alter firmware, write fan settings, or replace TPFan.
 - Module SHA-256: `c38fd116e7aff4d1fdb0a494e296be0a6708e5a22fc72f14587442fb7f8f7906`
 
 Preparation reads the Windows BIOS registry identity and hashes at most
-2613 bytes from the supplied module path. It does not open PawnIO.
+2613 bytes from the supplied module path. It does not open PawnIO. The
+`e490-profile-check` example runs this preflight with the default E490 module
+path (or one supplied as an argument) and explicitly reports that it did not
+open PawnIO or access the EC.
 
 ## Observation lifecycle
 
@@ -76,4 +79,6 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 The pinned root workflow runs the portable and Windows-specific tests on
-Ubuntu and Windows with Rust 1.75.0.
+Ubuntu and Windows with Rust 1.75.0. The Windows job also publishes the
+read-only profile checker as a short-retention artifact for direct E490
+preflight; this is not a hardware transaction.
