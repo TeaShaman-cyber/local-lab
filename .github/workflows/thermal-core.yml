@@ -1,0 +1,40 @@
+name: Thermal core Rust QA
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: thermal-core-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/thermal-core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.75.0 --profile minimal --component clippy --component rustfmt
+      - name: Offline tests
+        run: cargo +1.75.0 test --locked --offline --all-targets
+      - name: Format
+        run: cargo +1.75.0 fmt --check
+      - name: Clippy
+        run: cargo +1.75.0 clippy --locked --offline --all-targets -- -D warnings

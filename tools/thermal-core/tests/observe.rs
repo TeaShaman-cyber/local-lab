@@ -1,0 +1,137 @@
+use std::collections::VecDeque;
+use theseus_thermal_core::{
+    observe, Budget, Event, ObservationPort, ObserveError, Offset, Phase, Reason, Verdict,
+};
+
+struct Port {
+    time: u64,
+    statuses: VecDeque<u8>,
+    writes: Vec<&'static str>,
+    reads: usize,
+    fail_data: bool,
+}
+impl Port {
+    fn new(status: &[u8]) -> Self {
+        Self {
+            time: 0,
+            statuses: status.iter().copied().collect(),
+            writes: vec![],
+            reads: 0,
+            fail_data: false,
+        }
+    }
+}
+impl ObservationPort for Port {
+    type Error = &'static str;
+    fn now_ns(&mut self) -> u64 {
+        self.time
+    }
+    fn status(&mut self) -> Result<u8, Self::Error> {
+        self.time += 100;
+        Ok(self.statuses.pop_front().unwrap_or(0))
+    }
+    fn begin_read(&mut self) -> Result<(), Self::Error> {
+        self.time += 100;
+        self.writes.push("read");
+        Ok(())
+    }
+    fn address(&mut self, _: Offset) -> Result<(), Self::Error> {
+        self.time += 100;
+        self.writes.push("address");
+        Ok(())
+    }
+    fn data(&mut self) -> Result<u8, Self::Error> {
+        self.time += 100;
+        self.reads += 1;
+        if self.fail_data {
+            Err("io")
+        } else {
+            Ok(72)
+        }
+    }
+}
+fn budget() -> Budget {
+    Budget::new(10_000, 8).unwrap()
+}
+
+#[test]
+fn ordinary_observation_preserves_order_and_evidence() {
+    let mut p = Port::new(&[0, 10, 8, 2, 0, 1, 0]);
+    let r = observe(&mut p, Offset::Temperature, budget());
+    assert_eq!(r.verdict, Verdict::Candidate { raw: 72 });
+    assert_eq!(r.offset, Offset::Temperature);
+    assert_eq!(r.started_ns, 0);
+    assert_eq!(p.writes, ["read", "address"]);
+    assert_eq!(p.reads, 1);
+    assert_eq!(r.events.last().unwrap().phase, Phase::Post);
+}
+
+#[test]
+fn busy_initial_mailbox_is_not_drained_or_touched() {
+    let mut p = Port::new(&[1]);
+    let r = observe(&mut p, Offset::Temperature, budget());
+    assert_eq!(r.verdict, Verdict::Unknown(Reason::UnexpectedContext));
+    assert!(p.writes.is_empty());
+    assert_eq!(p.reads, 0);
+}
+
+#[test]
+fn timeout_is_bounded_and_never_reads_data() {
+    let mut p = Port::new(&[0, 8, 0, 0]);
+    let r = observe(&mut p, Offset::Temperature, budget());
+    assert_eq!(r.verdict, Verdict::Unknown(Reason::ReadyNotObserved));
+    assert_eq!(p.writes, ["read", "address"]);
+    assert_eq!(p.reads, 0);
+    assert_eq!(
+        r.events
+            .iter()
+            .filter(|e| e.phase == Phase::Response)
+            .count(),
+        8
+    );
+}
+
+#[test]
+fn foreign_burst_is_rejected_before_data_read() {
+    let mut p = Port::new(&[0, 8, 0x19, 0x19, 0x18]);
+    let r = observe(&mut p, Offset::TachLow, budget());
+    assert_eq!(r.verdict, Verdict::Unknown(Reason::UnexpectedContext));
+    assert_eq!(p.reads, 0);
+}
+
+#[test]
+fn observed_ready_disappearing_never_reads_payload() {
+    let mut p = Port::new(&[0, 8, 1, 0, 1]);
+    let r = observe(&mut p, Offset::TachLow, budget());
+    assert_eq!(r.verdict, Verdict::Unknown(Reason::ReadyDisappeared));
+    assert_eq!(p.reads, 0);
+}
+
+#[test]
+fn deadline_blocks_following_steps() {
+    let mut p = Port::new(&[0, 8, 0, 1, 0]);
+    let r = observe(&mut p, Offset::Temperature, Budget::new(150, 8).unwrap());
+    assert_eq!(r.error, Some(ObserveError::Budget));
+    assert_eq!(p.writes, ["read"]);
+    assert_eq!(p.reads, 0);
+}
+
+#[test]
+fn payload_failure_remains_unknown() {
+    let mut p = Port::new(&[0, 8, 0, 1]);
+    p.fail_data = true;
+    let r = observe(&mut p, Offset::Temperature, budget());
+    assert_eq!(r.error, Some(ObserveError::Io));
+    assert!(matches!(r.verdict, Verdict::Unknown(_)));
+    assert_eq!(p.reads, 1);
+    assert!(!r
+        .events
+        .iter()
+        .any(|Event { phase, .. }| *phase == Phase::Data));
+}
+
+#[test]
+fn empty_budget_rejected() {
+    assert!(Budget::new(0, 1).is_none());
+    assert!(Budget::new(100, 0).is_none());
+}
