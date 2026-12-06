@@ -171,3 +171,5 @@ mod lifecycle_tests {
         assert!(!state.begin());
     }
 }
+
+pub mod diagnostic;

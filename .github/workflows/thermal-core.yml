@@ -57,6 +57,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Build diagnostic CLI without hardware execution
+        if: matrix.os == 'windows-latest'
+        run: cargo +1.75.0 build --locked --offline --release --example e490-observe --manifest-path windows-adapter/Cargo.toml
+      - name: CLI help smoke test (no hardware access)
+        run: cargo +1.75.0 run --locked --offline --example e490-observe --manifest-path windows-adapter/Cargo.toml -- --help
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'windows-latest'
+        with:
+          name: e490-observe-windows-x64
+          path: tools/thermal-core/windows-adapter/target/release/examples/e490-observe.exe
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Rust coverage and complexity
         if: matrix.os == 'ubuntu-latest'
         env:
@@ -136,7 +149,7 @@ jobs:
           git rev-parse HEAD > "$RUNNER_TEMP/adapter-mutation/source-sha.txt"
           cd windows-adapter
           rc=0
-          cargo mutants --file 'src/lib.rs' --file 'src/wire.rs' --jobs 2 --timeout 20 --build-timeout 40 -C=--offline -C=--locked --output "$RUNNER_TEMP/adapter-mutation" --no-times || rc=$?
+          cargo mutants --file 'src/lib.rs' --file 'src/wire.rs' --file 'src/diagnostic.rs' --jobs 2 --timeout 20 --build-timeout 40 -C=--offline -C=--locked --output "$RUNNER_TEMP/adapter-mutation" --no-times || rc=$?
           test "$rc" -eq 0 || test "$rc" -eq 2
           python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); assert a["total_mutants"]>0 and a["missed"]==0 and a["timeout"]==0; print({k:v for k,v in a.items() if k!="outcomes"})' "$RUNNER_TEMP/adapter-mutation/mutants.out/outcomes.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
