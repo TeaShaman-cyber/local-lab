@@ -101,3 +101,16 @@ transport candidate; physical qualification is always false. Exit 2 denotes
 usage/preflight/platform failure; exit 3 denotes an unsuccessful or uncertain
 adapter outcome. The format is diagnostic, not a canonical Warehouse schema.
 CI builds the Windows executable and checks help only, never hardware mode.
+
+## Scheduler correlation
+
+The observer appends a QPC anchor with process and native thread IDs, counter
+frequency and ticks immediately before and after creating the port Instant.
+This bounds the origin rather than assuming it is an exact point. The
+existing per-call nanosecond spans remain relative to that Instant; phase
+events are relative to transaction start. Only correlate with raw QPC ETW
+timestamps from the same boot, after confirming trace clock and thread
+lifetime. Include origin bracket and tick conversion uncertainty. This does
+not establish physical I/O timing, and cannot retrospectively correlate v1
+receipts without an anchor. The profile checker accepts --clock-only without
+opening PawnIO or accessing EC.

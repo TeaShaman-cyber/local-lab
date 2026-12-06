@@ -125,6 +125,38 @@ impl Drop for Lease {
     }
 }
 
+fn qpc() -> io::Result<i64> {
+    let mut ticks = 0i64;
+    // SAFETY: QPC writes one initialized, writable i64.
+    if unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut ticks) } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(ticks)
+}
+
+fn anchored_clock() -> io::Result<(Instant, ClockAnchor)> {
+    let mut frequency = 0i64;
+    // SAFETY: QPF writes one initialized, writable i64; GetCurrentThreadId takes no pointers.
+    if unsafe { windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut frequency) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    let before = qpc()?;
+    let clock = Instant::now();
+    let after = qpc()?;
+    let anchor = ClockAnchor::new(std::process::id(), tid, frequency, before, after)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid QPC anchor"))?;
+    Ok((clock, anchor))
+}
+
+/// Passive timestamp preflight, no driver or EC access.
+pub fn clock_preflight() -> io::Result<ClockAnchor> {
+    anchored_clock().map(|(_, anchor)| anchor)
+}
+
 struct Port {
     file: File,
     clock: Instant,
@@ -271,6 +303,7 @@ pub fn prepare(module_path: &Path) -> Result<PreparedObserver, AdapterError> {
 
 #[derive(Debug)]
 pub struct Receipt {
+    pub clock_anchor: ClockAnchor,
     pub observation: Observation,
     pub module_load: CallSpan,
     pub spans: Vec<CallSpan>,
@@ -321,9 +354,10 @@ impl PreparedObserver {
                 return Err(AdapterError::Os(error));
             }
         };
+        let (clock, clock_anchor) = anchored_clock().map_err(AdapterError::Os)?;
         let mut port = Port {
             file,
-            clock: Instant::now(),
+            clock,
             spans: Vec::new(),
         };
         let module_load = port.call(Operation::ModuleLoad, LOAD, &self.module, &mut []);
@@ -352,6 +386,7 @@ impl PreparedObserver {
             && lease_release.is_ok();
         self.state.finish(accepted);
         Ok(Receipt {
+            clock_anchor,
             observation,
             module_load,
             spans,
@@ -365,6 +400,12 @@ impl PreparedObserver {
 mod tests {
     use super::*;
     use std::thread;
+
+    #[test]
+    fn passive_clock_preflight_has_valid_identity() {
+        let a = clock_preflight().expect("QPC available");
+        assert!(a.to_string().starts_with("clock=qpc pid="));
+    }
 
     #[test]
     fn local_mutex_is_exclusive_across_threads_and_released() {
