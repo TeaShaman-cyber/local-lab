@@ -52,6 +52,38 @@ hypervisor, firmware or platform activity may not be represented by the
 captured DPC/ISR events. These bounds do not by themselves establish the cause
 of the earlier 371 us IOCTL.
 
+## Join a one-shot Rust observer receipt to ETW
+
+correlate_observer.py consumes the text receipt emitted by e490-observe and
+the JSON audit emitted by e490-scheduler-decode. It does not open ETL files,
+access hardware, or infer physical fan measurements.
+
+Example from tools/thermal-core:
+
+    python scheduler-oracle/correlate_observer.py \
+      --receipt observer-receipt.txt \
+      --audit observer-window-audit.json \
+      --expected-boot-time "2026-12-05T11:09:01.5000000+02:00" \
+      --output observer-correlation.json
+
+The expected boot time must come from an independent OS read, such as
+Win32_OperatingSystem.LastBootUpTime. Without either that external match or
+an explicit decoder same_boot_verified flag, the report remains
+analysis_candidate=false.
+
+The join rejects PID/TID, QPC frequency, anchor and capture-window mismatches.
+It maps each Instant-relative nanosecond call boundary into conservative QPC
+tick bounds, then invokes the existing scheduler oracle for every call and
+the overall observation. Per-call output separates off-CPU time, same-CPU
+DPC/ISR overlap, other-CPU interrupt overlap and unattributed scheduled time.
+The output always sets physical_measurement_qualified=false.
+analysis_candidate means only that the per-call scheduler correlation inputs
+passed; it does not upgrade decoder interval_qualified or physical measurement
+qualification.
+
+Exit codes: 0 candidate correlation, 4 partial/unqualified evidence,
+2 malformed or mismatched inputs. The command is offline and read-only.
+
 ## Provenance
 
 - Microsoft TRACE_LOGFILE_HEADER: https://learn.microsoft.com/en-us/windows/desktop/ETW/trace-logfile-header — clock type, performance frequency, buffer loss. BootTime is only supported for Global Logger sessions; not a universal boot identity.
@@ -68,7 +100,8 @@ From tools/thermal-core, run:
     ruff check scheduler-oracle
     ruff format --check scheduler-oracle
 
-The current suite has 31 standard-library tests. CI pins Ruff 0.17.3 for the
+The current suite has 47 standard-library tests (32 scheduler-oracle tests and
+15 observer-receipt correlation tests). CI pins Ruff 0.17.3 for the
 scheduler oracle. The Windows decoder has separate synthetic tests for
 payload layout, process/thread identity, bounded event collection and
 truncation. Real ETL qualification and project CI acceptance remain separate.
