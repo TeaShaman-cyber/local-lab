@@ -11,19 +11,26 @@ From this directory use SDK 10.0.404, restore with the committed
 app. CI preserves the dependency lock, source SHA and per-file hashes alongside
 the artifact. NuGet package versions and content hashes are therefore pinned.
 
-Run `e490-scheduler-decode.exe --self-test` for six synthetic structural checks.
+Run `e490-scheduler-decode.exe --self-test` for eight synthetic structural/lifecycle checks.
 Then `e490-scheduler-decode.exe --inspect <local.etl> <expected-sha256>`.
+For a known clock anchor and exact process/thread identity, append
+`--focus <pid> <tid> --anchor <frequency> <before-ticks> <after-ticks>`.
 The pilot accepts at most 64 MiB; it holds the selected file open to prevent
 write/delete sharing, verifies identity both before and after decoding, and
 uses TraceEvent `FileOnly` (the default `MergeAll` can silently include sibling
-ETLs that were not hash-checked). It emits only bounded aggregate JSON (no
-process names, thread IDs or raw payload). Exit 0: structural candidate; 3: decoded but
-not structurally qualified; 2: invalid input or decode failure.
+ETLs that were not hash-checked). It emits bounded aggregate JSON and only
+process/thread lifecycle events matching the explicitly supplied PID/TID; no
+process names, unrelated thread IDs or raw payload. Exit 0: structural candidate
+(or correlation candidate when an anchor is supplied); 3: decoded but not
+structurally qualified; 4: structure valid but supplied anchor/lifetime not
+qualified; 2: invalid input or decode failure.
 A structural candidate is not a qualified off-CPU reconstruction: header
 clock, loss counters, per-CPU chain and QPC ordering checks are necessary,
-not sufficient. Same boot, target thread lifetime, window boundaries and
-anchor uncertainty still require independent qualification against the
-accepted Python oracle. No extrapolation to the earlier 371 us call.
+not sufficient. The optional focus mode checks matching process/thread start
+and stop events and brackets the supplied QPC anchor; compare the reported ETL
+boot time to the host boot time independently before setting same-boot provenance.
+Window boundaries and anchor uncertainty still require qualification against
+the accepted Python oracle. No extrapolation to the earlier 371 us call.
 
 ## Source provenance
 
