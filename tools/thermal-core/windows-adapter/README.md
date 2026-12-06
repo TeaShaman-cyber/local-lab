@@ -82,3 +82,22 @@ The pinned root workflow runs the portable and Windows-specific tests on
 Ubuntu and Windows with Rust 1.75.0. The Windows job also publishes the
 read-only profile checker as a short-retention artifact for direct E490
 preflight; this is not a hardware transaction.
+
+## Single-observation diagnostic CLI
+
+The `e490-observe` example defaults to no hardware access: only `--help` or
+an explicit `--observe-once` is accepted. It performs at most one named fan
+mode observation with the exact existing module, 2 ms logical transaction
+budget and 32 polls per phase. These experimental limits are not a hardware
+specification or a hard driver timeout. No fan setting or automatic retry.
+Run the hardware mode only after the separate BIOS-authority and cooperating
+reader lifecycle check. Do not relaunch after uncertain completion without
+independent recovery evidence. The process-local quarantine is not persistent.
+
+The versioned text receipt includes phase observations (relative to transaction
+start), driver call spans (relative to port creation), transaction start on
+that port clock, module-load outcome and lease release. Exit 0 is only a
+transport candidate; physical qualification is always false. Exit 2 denotes
+usage/preflight/platform failure; exit 3 denotes an unsuccessful or uncertain
+adapter outcome. The format is diagnostic, not a canonical Warehouse schema.
+CI builds the Windows executable and checks help only, never hardware mode.

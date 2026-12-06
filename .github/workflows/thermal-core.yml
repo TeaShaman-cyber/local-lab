@@ -57,6 +57,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Build diagnostic CLI without hardware execution
+        if: matrix.os == 'windows-latest'
+        run: cargo +1.75.0 build --locked --offline --release --example e490-observe --manifest-path windows-adapter/Cargo.toml
+      - name: CLI help smoke test (no hardware access)
+        run: cargo +1.75.0 run --locked --offline --example e490-observe --manifest-path windows-adapter/Cargo.toml -- --help
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'windows-latest'
+        with:
+          name: e490-observe-windows-x64
+          path: tools/thermal-core/windows-adapter/target/release/examples/e490-observe.exe
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Rust coverage and complexity
         if: matrix.os == 'ubuntu-latest'
         env:
