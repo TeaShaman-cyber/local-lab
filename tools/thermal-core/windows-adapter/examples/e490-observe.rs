@@ -40,6 +40,7 @@ fn observe_once() -> i32 {
                 receipt.lease_release.is_ok(),
             );
             print!("{text}");
+            println!("{}", receipt.clock_anchor);
             code
         }
         Err(error) => {

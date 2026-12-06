@@ -129,7 +129,7 @@ mod wire;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
-pub use native::{prepare, AdapterError, PreparedObserver, Receipt};
+pub use native::{clock_preflight, prepare, AdapterError, PreparedObserver, Receipt};
 
 #[cfg(test)]
 mod lifecycle_tests {
@@ -173,3 +173,6 @@ mod lifecycle_tests {
 }
 
 pub mod diagnostic;
+
+mod clock;
+pub use clock::ClockAnchor;

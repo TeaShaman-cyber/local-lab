@@ -3,6 +3,16 @@
 fn main() {
     use std::path::PathBuf;
 
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--clock-only")) {
+        match theseus_thermal_windows::clock_preflight() {
+            Ok(anchor) => println!("{anchor}; PawnIO_NOT_OPENED; EC_NOT_ACCESSED"),
+            Err(error) => {
+                eprintln!("clock_error={error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     let module = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
