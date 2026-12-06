@@ -201,6 +201,17 @@ class ObserverReceiptCorrelationTests(unittest.TestCase):
         self.assertFalse(result["analysis_candidate"])
         self.assertFalse(result["evidence"]["decoder_qpc_clock"])
 
+    def test_unknown_kernel_interval_kind_is_rejected(self):
+        audit = audit_fixture()
+        audit["kernel_intervals"][0]["kind"] = "Firmware"
+
+        with self.assertRaises(ReceiptError):
+            correlate_observer(
+                RECEIPT,
+                audit,
+                expected_boot_time=audit["boot_time_local"],
+            )
+
     def test_transport_failure_cannot_be_promoted(self):
         result = correlate_observer(
             RECEIPT.replace("transport_candidate=true", "transport_candidate=false"),

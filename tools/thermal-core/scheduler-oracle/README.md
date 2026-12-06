@@ -100,8 +100,8 @@ From tools/thermal-core, run:
     ruff check scheduler-oracle
     ruff format --check scheduler-oracle
 
-The current suite has 47 standard-library tests (32 scheduler-oracle tests and
-15 observer-receipt correlation tests). CI pins Ruff 0.17.3 for the
+The current suite has 48 standard-library tests (32 scheduler-oracle tests and
+16 observer-receipt correlation tests). CI pins Ruff 0.17.3 for the
 scheduler oracle. The Windows decoder has separate synthetic tests for
 payload layout, process/thread identity, bounded event collection and
 truncation. Real ETL qualification and project CI acceptance remain separate.

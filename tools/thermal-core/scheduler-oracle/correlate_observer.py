@@ -276,15 +276,24 @@ def correlate_observer(
         )
         for item in ready_data
     )
-    kernel = tuple(
-        KernelInterval(
-            str(item.get("kind")),
-            _integer(item.get("cpu"), "kernel cpu"),
-            _integer(item.get("start_qpc"), "kernel start qpc", minimum=1),
-            _integer(item.get("end_qpc"), "kernel end qpc", minimum=1),
+    kernel_items: list[KernelInterval] = []
+    for item in kernel_data:
+        kind = item.get("kind")
+        if kind not in {"DPC", "ISR", "ThreadedDPC", "TimerDPC"}:
+            raise ReceiptError("decoder audit contains an unknown kernel interval kind")
+        start_qpc = _integer(item.get("start_qpc"), "kernel start qpc", minimum=1)
+        end_qpc = _integer(item.get("end_qpc"), "kernel end qpc", minimum=1)
+        if end_qpc < start_qpc:
+            raise ReceiptError("decoder audit contains a reversed kernel interval")
+        kernel_items.append(
+            KernelInterval(
+                kind,
+                _integer(item.get("cpu"), "kernel cpu"),
+                start_qpc,
+                end_qpc,
+            )
         )
-        for item in kernel_data
-    )
+    kernel = tuple(kernel_items)
 
     span_results: list[dict[str, Any]] = []
     analysis_errors: list[str] = []
