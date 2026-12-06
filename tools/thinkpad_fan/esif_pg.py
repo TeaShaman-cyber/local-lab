@@ -33,7 +33,8 @@ def persist(root, capture, frames):
     temp.rename(root / (capture+".pending.json"))
 
 
-def deliver_pending(root, deadline):
+def deliver_pending(root, deadline, *, sender=None):
+    sender = sender or thermal_pg.send
     for path in sorted(root.glob("*.pending.json"), key=lambda p: (p.stat().st_mtime_ns, p.name)):
         if path.stat().st_size > BATCH_CAP:
             raise ValueError("pending ESIF batch exceeds bound")
@@ -42,19 +43,19 @@ def deliver_pending(root, deadline):
         if path.name != capture+".pending.json":
             raise ValueError("pending ESIF identity mismatch")
         rows = batch_rows(capture, data["frames"])
-        thermal_pg.send("esif", rows, deadline=deadline)
+        sender("esif", rows, deadline=deadline)
         path.rename(root / (capture+".json"))
 
 
-def run_capture(root, samples, interval):
+def run_capture(root, samples, interval, *, channels=8, sender=None):
     deadline = time.monotonic() + 57
     root.mkdir(exist_ok=True, parents=True)
     if sum(p.stat().st_size for p in root.iterdir() if p.is_file()) + BATCH_CAP > CAP:
         raise RuntimeError("ESIF raw archive cap reached")
-    frames = esif_store.collect_frames(samples, interval, timeout=51)
+    frames = esif_store.collect_frames(samples, interval, timeout=51, channels=channels)
     capture = uuid.uuid4().hex
     persist(root, capture, frames)
-    deliver_pending(root, deadline)
+    deliver_pending(root, deadline, sender=sender)
     esif_ok = sum(f["esif_status"] == "ok" for f in frames)
     thm0_ok = sum(f["thm0_status"] == "ok" for f in frames)
     print(json.dumps({"capture": capture, "rows": len(frames), "esif_ok": esif_ok, "thm0_ok": thm0_ok}))
