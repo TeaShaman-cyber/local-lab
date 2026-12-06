@@ -160,16 +160,16 @@ static int Run(string[] args)
 
         source.Kernel.PerfInfoDPC += e =>
             kernelAudit?.Observe("DPC", Qpc(e), e.ProcessorNumber,
-                e.Version, e.PointerSize, e.EventData());
+                e.Version, e.PointerSize, e.EventData(), (int)e.Opcode);
         source.Kernel.PerfInfoThreadedDPC += e =>
             kernelAudit?.Observe("ThreadedDPC", Qpc(e), e.ProcessorNumber,
-                e.Version, e.PointerSize, e.EventData());
+                e.Version, e.PointerSize, e.EventData(), (int)e.Opcode);
         source.Kernel.PerfInfoTimerDPC += e =>
             kernelAudit?.Observe("TimerDPC", Qpc(e), e.ProcessorNumber,
-                e.Version, e.PointerSize, e.EventData());
+                e.Version, e.PointerSize, e.EventData(), (int)e.Opcode);
         source.Kernel.PerfInfoISR += e =>
             kernelAudit?.Observe("ISR", Qpc(e), e.ProcessorNumber,
-                e.Version, e.PointerSize, e.EventData());
+                e.Version, e.PointerSize, e.EventData(), (int)e.Opcode);
 
         if (focus is not null)
         {
@@ -272,6 +272,7 @@ static int Run(string[] args)
             timer_dpc = kernelAudit?.TimerDpcCount,
             isr = kernelAudit?.IsrCount,
             kernel_interval_invalid = kernelAudit?.Invalid,
+            kernel_rejected_layouts = kernelAudit?.RejectedLayouts,
             kernel_interval_dropped = kernelAudit?.Dropped,
             kernel_intervals_complete = kernelAudit?.IsComplete ?? false,
             kernel_intervals = kernelAudit?.Intervals.Select(e => new
