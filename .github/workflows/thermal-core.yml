@@ -30,6 +30,9 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Scheduler occupancy reference tests (offline)
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 -B -m unittest discover -s scheduler-oracle -v
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.75.0 --profile minimal --component clippy --component rustfmt
       - name: Offline tests
