@@ -1,6 +1,7 @@
 internal sealed class SwitchAudit(int cpuCount)
 {
     private readonly Dictionary<int, (long Qpc, int Thread)> last = new();
+    private readonly Dictionary<int, long> first = new();
     public long Count { get; private set; }
     public long Version5 { get; private set; }
     public long Invalid { get; private set; }
@@ -11,6 +12,10 @@ internal sealed class SwitchAudit(int cpuCount)
     public int CpuCoverage => last.Count;
     public bool IsConsistent => cpuCount > 0 && CpuCoverage == cpuCount &&
         Invalid == 0 && ChainBreaks == 0 && Backwards == 0;
+
+    public bool CoversWindow(long start, long end) =>
+        IsConsistent && start > 0 && start < end &&
+        first.All(pair => pair.Value <= start && last[pair.Key].Qpc >= end);
 
     public void Observe(long qpc, int cpu, int oldThread, int newThread, int version, int length)
     {
@@ -34,6 +39,7 @@ internal sealed class SwitchAudit(int cpuCount)
                 ChainBreaks++;
         }
 
+        first.TryAdd(cpu, qpc);
         last[cpu] = (qpc, newThread);
     }
 }
