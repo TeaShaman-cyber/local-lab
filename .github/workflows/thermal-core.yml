@@ -197,7 +197,7 @@ jobs:
       - name: Restore and publish isolated decoder
         run: |
           if ((dotnet --version) -ne "10.0.404") { throw "SDK mismatch" }
-          dotnet restore --runtime win-x64 --use-lock-file
+          dotnet restore --runtime win-x64 --locked-mode
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet publish --no-restore -c Release -o "$env:RUNNER_TEMP/scheduler-decoder"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -210,6 +210,10 @@ jobs:
           if ($LASTEXITCODE -ne 2) { throw "Invalid argument accepted" }
           & $exe --inspect absent.etl ("0" * 64)
           if ($LASTEXITCODE -ne 2) { throw "Missing file accepted" }
+          $probe = Join-Path $env:RUNNER_TEMP 'not-etl.txt'
+          Set-Content -NoNewline -Encoding ascii $probe 'not-an-etl'
+          & $exe --inspect $probe ("0" * 64)
+          if ($LASTEXITCODE -ne 2) { throw "Hash mismatch accepted" }
           exit 0
       - name: Preserve resolved dependencies and artifact identity
         run: |

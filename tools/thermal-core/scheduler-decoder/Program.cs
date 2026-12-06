@@ -28,7 +28,8 @@ static int Run(string[] args)
         if (!hash.Equals(args[2], StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("trace hash mismatch");
 
-        using var source = new ETWTraceEventSource(args[1]);
+        // FileOnly is essential: the default MergeAll also opens unverified sibling ETLs.
+        using var source = new ETWTraceEventSource(args[1], TraceEventSourceType.FileOnly);
         var audit = new SwitchAudit(source.NumberOfProcessors);
         long ready = 0, starts = 0, stops = 0, rundownStarts = 0, headers = 0;
         int? clockType = null, headerEventsLost = null, buffersLost = null, headerCpuCount = null;
@@ -56,6 +57,10 @@ static int Run(string[] args)
         source.Kernel.ThreadStop += _ => stops++;
         source.Kernel.ThreadDCStart += _ => rundownStarts++;
         bool processed = source.Process();
+        file.Position = 0;
+        string hashAfter = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
+        if (!hashAfter.Equals(hash, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("trace changed during inspection");
         bool clockCandidate = headers == 1 && clockType == 1 && frequency > 0;
         bool noReportedLoss = headers == 1 && buffersLost == 0 &&
             headerEventsLost == 0 && source.EventsLost == 0;

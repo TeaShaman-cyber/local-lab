@@ -6,16 +6,18 @@ Read-only offline file inspection, no capture, driver, hardware or database I/O.
 
 ## Reproduce
 
-From this directory use SDK 10.0.404, restore and publish the Windows x64
-self-contained app. The hosted job records the resolved NuGet lock file and
-source SHA alongside the artifact. This first build resolves transitives;
-do not call it locked/reproducible until the lock file is reviewed and committed.
+From this directory use SDK 10.0.404, restore with the committed
+`packages.lock.json` in locked mode, and publish the Windows x64 self-contained
+app. CI preserves the dependency lock, source SHA and per-file hashes alongside
+the artifact. NuGet package versions and content hashes are therefore pinned.
 
 Run `e490-scheduler-decode.exe --self-test` for six synthetic structural checks.
 Then `e490-scheduler-decode.exe --inspect <local.etl> <expected-sha256>`.
-The pilot accepts at most 64 MiB; it holds the file open for read sharing,
-verifies identity, and emits only bounded aggregate JSON (no process names,
-thread IDs or raw payload). Exit 0: structural candidate; 3: decoded but
+The pilot accepts at most 64 MiB; it holds the selected file open to prevent
+write/delete sharing, verifies identity both before and after decoding, and
+uses TraceEvent `FileOnly` (the default `MergeAll` can silently include sibling
+ETLs that were not hash-checked). It emits only bounded aggregate JSON (no
+process names, thread IDs or raw payload). Exit 0: structural candidate; 3: decoded but
 not structurally qualified; 2: invalid input or decode failure.
 A structural candidate is not a qualified off-CPU reconstruction: header
 clock, loss counters, per-CPU chain and QPC ordering checks are necessary,
