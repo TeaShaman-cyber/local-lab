@@ -15,9 +15,11 @@ static int Run(string[] args)
 
     int? focusPid = null, focusTid = null;
     long? anchorFrequency = null, anchorBefore = null, anchorAfter = null;
+    long? windowBefore = null, windowAfter = null;
     int parsedPid = 0, parsedTid = 0;
     long parsedFrequency = 0, parsedBefore = 0, parsedAfter = 0;
-    bool hasFocus = args.Length == 10 &&
+    long parsedWindowBefore = 0, parsedWindowAfter = 0;
+    bool hasFocus = (args.Length == 10 || args.Length == 13) &&
         args[3] == "--focus" && args[6] == "--anchor" &&
         int.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out parsedPid) &&
         int.TryParse(args[5], NumberStyles.None, CultureInfo.InvariantCulture, out parsedTid) &&
@@ -25,7 +27,12 @@ static int Run(string[] args)
         long.TryParse(args[8], NumberStyles.None, CultureInfo.InvariantCulture, out parsedBefore) &&
         long.TryParse(args[9], NumberStyles.None, CultureInfo.InvariantCulture, out parsedAfter) &&
         parsedPid > 0 && parsedTid > 0 && parsedFrequency > 0 &&
-        parsedBefore >= 0 && parsedAfter >= parsedBefore;
+        parsedBefore > 0 && parsedAfter >= parsedBefore;
+    bool hasWindow = args.Length == 13 && hasFocus &&
+        args[10] == "--window" &&
+        long.TryParse(args[11], NumberStyles.None, CultureInfo.InvariantCulture, out parsedWindowBefore) &&
+        long.TryParse(args[12], NumberStyles.None, CultureInfo.InvariantCulture, out parsedWindowAfter) &&
+        parsedWindowBefore > 0 && parsedWindowAfter > 0;
 
     if (hasFocus)
     {
@@ -35,12 +42,21 @@ static int Run(string[] args)
         anchorBefore = parsedBefore;
         anchorAfter = parsedAfter;
     }
+    if (hasWindow)
+    {
+        windowBefore = parsedWindowBefore;
+        windowAfter = parsedWindowAfter;
+    }
 
-    if ((args.Length != 3 && !hasFocus) || args[0] != "--inspect" ||
-        args[2].Length != 64 || !args[2].All(Uri.IsHexDigit))
+    if ((args.Length != 3 && !hasFocus) ||
+        (args.Length == 13 && !hasWindow) ||
+        args[0] != "--inspect" || args[2].Length != 64 ||
+        !args[2].All(Uri.IsHexDigit))
     {
         Console.Error.WriteLine(
-            "Usage: --self-test | --inspect <local.etl> <expected-sha256> [--focus <pid> <tid> --anchor <frequency> <before> <after>]");
+            "Usage: --self-test | --inspect <local.etl> <expected-sha256> " +
+            "[--focus <pid> <tid> --anchor <frequency> <before-ticks> <after-ticks> " +
+            "[--window <before-ticks> <after-ticks>]]");
         return 2;
     }
 
@@ -57,8 +73,11 @@ static int Run(string[] args)
         using var source = new ETWTraceEventSource(args[1], TraceEventSourceType.FileOnly);
         var audit = new SwitchAudit(source.NumberOfProcessors);
         var focus = hasFocus ? new FocusLifecycle(focusPid!.Value, focusTid!.Value) : null;
+        FocusTraceAudit? focusTrace = null;
+        KernelIntervalAudit? kernelAudit = null;
         long ready = 0, starts = 0, stops = 0, rundownStarts = 0;
         long? qpcMin = null, qpcMax = null;
+        long windowStart = 0, windowEnd = 0;
         DateTime? bootTime = null, traceStart = null, traceEnd = null;
         int? clockType = null, headerEventsLost = null, buffersLost = null, headerCpuCount = null;
         long? frequency = null;
@@ -75,6 +94,40 @@ static int Run(string[] args)
             bootTime = e.BootTime;
             traceStart = e.StartTime;
             traceEnd = e.EndTime;
+
+            if (headers != 1)
+                return;
+
+            if (hasWindow)
+            {
+                if (e.PerfFreq <= 0 || e.PerfFreq > long.MaxValue / 5 ||
+                    parsedWindowBefore > e.PerfFreq * 5 ||
+                    parsedWindowAfter > e.PerfFreq * 5 ||
+                    anchorBefore!.Value <= parsedWindowBefore ||
+                    anchorAfter!.Value > long.MaxValue - parsedWindowAfter)
+                    throw new InvalidDataException("QPC window outside bounded range");
+
+                windowStart = anchorBefore!.Value - parsedWindowBefore;
+                windowEnd = anchorAfter!.Value + parsedWindowAfter;
+            }
+
+            kernelAudit = new KernelIntervalAudit(
+                source.NumberOfProcessors,
+                source.PointerSize,
+                e.PerfFreq,
+                windowStart,
+                windowEnd,
+                collectIntervals: hasWindow);
+
+            if (hasWindow)
+            {
+                focusTrace = new FocusTraceAudit(
+                    source.NumberOfProcessors,
+                    focusPid!.Value,
+                    focusTid!.Value,
+                    windowStart,
+                    windowEnd);
+            }
         };
         source.Kernel.ThreadCSwitch += e =>
         {
@@ -83,11 +136,40 @@ static int Run(string[] args)
                 e.NewThreadID, e.Version, e.EventDataLength);
             qpcMin = Math.Min(qpcMin ?? qpc, qpc);
             qpcMax = Math.Max(qpcMax ?? qpc, qpc);
+
+            if (focusTrace is not null)
+            {
+                focusTrace.ObserveSwitch(
+                    qpc,
+                    e.ProcessorNumber,
+                    e.OldProcessID,
+                    e.OldThreadID,
+                    e.NewProcessID,
+                    e.NewThreadID);
+            }
         };
-        source.Kernel.DispatcherReadyThread += _ => ready++;
+        source.Kernel.DispatcherReadyThread += e =>
+        {
+            ready++;
+            focusTrace?.ObserveReady(
+                Qpc(e), e.ProcessorNumber, e.AwakenedProcessID, e.AwakenedThreadID);
+        };
         source.Kernel.ThreadStart += _ => starts++;
         source.Kernel.ThreadStop += _ => stops++;
         source.Kernel.ThreadDCStart += _ => rundownStarts++;
+
+        source.Kernel.PerfInfoDPC += e =>
+            kernelAudit?.Observe("DPC", Qpc(e), e.ProcessorNumber,
+                e.Version, e.PointerSize, e.EventData());
+        source.Kernel.PerfInfoThreadedDPC += e =>
+            kernelAudit?.Observe("ThreadedDPC", Qpc(e), e.ProcessorNumber,
+                e.Version, e.PointerSize, e.EventData());
+        source.Kernel.PerfInfoTimerDPC += e =>
+            kernelAudit?.Observe("TimerDPC", Qpc(e), e.ProcessorNumber,
+                e.Version, e.PointerSize, e.EventData());
+        source.Kernel.PerfInfoISR += e =>
+            kernelAudit?.Observe("ISR", Qpc(e), e.ProcessorNumber,
+                e.Version, e.PointerSize, e.EventData());
 
         if (focus is not null)
         {
@@ -118,10 +200,13 @@ static int Run(string[] args)
             focus.ProcessBracketed && focus.ThreadBracketed &&
             focus.AnchorBracketed(anchorBefore!.Value, anchorAfter!.Value);
         bool correlationCandidate = candidate && anchorMatches && lifetimeBracketed;
+        bool spanEvidenceCandidate = correlationCandidate && hasWindow &&
+            windowStart < anchorBefore!.Value && anchorAfter!.Value < windowEnd &&
+            focusTrace?.IsComplete == true && kernelAudit?.IsComplete == true;
 
         Console.WriteLine(JsonSerializer.Serialize(new
         {
-            schema = "e490.scheduler.audit.v1",
+            schema = hasWindow ? "e490.scheduler.span-evidence.v2" : "e490.scheduler.audit.v1",
             sha256 = hash,
             size_bytes = file.Length,
             processed,
@@ -163,9 +248,39 @@ static int Run(string[] args)
             anchor_inside_trace = anchorMatches,
             anchor_lifetime_bracketed = lifetimeBracketed,
             correlation_candidate = correlationCandidate,
+            window_before_ticks = windowBefore,
+            window_after_ticks = windowAfter,
+            window_start_qpc = hasWindow ? windowStart : null,
+            window_end_qpc = hasWindow ? windowEnd : null,
+            focus_trace_invalid = focusTrace?.Invalid,
+            focus_trace_identity_mismatches = focusTrace?.IdentityMismatches,
+            focus_trace_dropped = focusTrace?.Dropped,
+            focus_trace_complete = focusTrace?.IsComplete ?? false,
+            focus_switches = focusTrace?.Switches.Select(e => new
+            {
+                qpc = e.Qpc, cpu = e.Cpu, old = e.Old, @new = e.New
+            }),
+            focus_ready = focusTrace?.ReadyEvents.Select(e => new
+            {
+                qpc = e.Qpc, cpu = e.Cpu, tid = e.Tid
+            }),
+            dpc = kernelAudit?.DpcCount,
+            threaded_dpc = kernelAudit?.ThreadedDpcCount,
+            timer_dpc = kernelAudit?.TimerDpcCount,
+            isr = kernelAudit?.IsrCount,
+            kernel_interval_invalid = kernelAudit?.Invalid,
+            kernel_interval_dropped = kernelAudit?.Dropped,
+            kernel_intervals_complete = kernelAudit?.IsComplete ?? false,
+            kernel_intervals = kernelAudit?.Intervals.Select(e => new
+            {
+                kind = e.Kind, cpu = e.Cpu, start_qpc = e.StartQpc, end_qpc = e.EndQpc
+            }),
+            span_evidence_candidate = spanEvidenceCandidate,
             same_boot_verified = false,
             interval_qualified = false
         }));
+        if (hasWindow)
+            return spanEvidenceCandidate ? 0 : 4;
         return hasFocus ? (correlationCandidate ? 0 : 4) : (candidate ? 0 : 3);
     }
     catch (Exception e)

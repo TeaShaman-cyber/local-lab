@@ -34,6 +34,12 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         with:
           python-version: "3.11"
+      - name: Scheduler oracle lint and format
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python -m pip install --disable-pip-version-check --no-warn-script-location "ruff==0.17.3"
+          python -m ruff check scheduler-oracle
+          python -m ruff format --check scheduler-oracle
       - name: Scheduler occupancy reference tests (offline)
         if: matrix.os == 'ubuntu-latest'
         run: python -B -m unittest discover -s scheduler-oracle -v

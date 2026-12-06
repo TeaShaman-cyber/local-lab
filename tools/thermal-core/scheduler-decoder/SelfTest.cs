@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 internal static class SelfTest
 {
     public static void Run()
@@ -51,7 +53,59 @@ internal static class SelfTest
         Require(incomplete.ProcessBracketed && !incomplete.ThreadBracketed);
         Require(!incomplete.AnchorBracketed(100, 102));
 
-        Console.WriteLine("eight synthetic audit cases PASS");
+        var kernel = new KernelIntervalAudit(2, 8, 10_000_000, 100, 300);
+        kernel.Observe("DPC", 200, 0, 2, 8, Payload(150, 16));
+        kernel.Observe("ISR", 250, 1, 2, 8, Payload(240, 20));
+        kernel.Observe("TimerDPC", 350, 1, 2, 8, Payload(310, 16));
+        Require(kernel.IsComplete && kernel.Invalid == 0 && kernel.Dropped == 0);
+        Require(kernel.DpcCount == 1 && kernel.IsrCount == 1 && kernel.TimerDpcCount == 1);
+        Require(kernel.Intervals.Count == 2);
+        Require(kernel.Intervals[0] == new KernelInterval("DPC", 0, 150, 200));
+        Require(kernel.Intervals[1] == new KernelInterval("ISR", 1, 240, 250));
+
+        var badKernel = new KernelIntervalAudit(1, 8, 10_000_000, 100, 300);
+        badKernel.Observe("DPC", 99, 0, 2, 8, Payload(100, 16));
+        badKernel.Observe("ISR", 200, 0, 2, 8, Payload(150, 19));
+        badKernel.Observe("DPC", 200, 1, 2, 8, Payload(150, 16));
+        badKernel.Observe("DPC", 200, 0, 1, 8, Payload(150, 16));
+        Require(badKernel.Invalid == 4 && !badKernel.IsComplete);
+
+        var bounded = new KernelIntervalAudit(1, 8, 10_000_000, 100, 300, 1);
+        bounded.Observe("DPC", 200, 0, 2, 8, Payload(150, 16));
+        bounded.Observe("ISR", 250, 0, 2, 8, Payload(240, 20));
+        Require(bounded.Intervals.Count == 1 && bounded.Dropped == 1 && !bounded.IsComplete);
+
+        var focusTrace = new FocusTraceAudit(2, 10, 20, 100, 200);
+        focusTrace.ObserveSwitch(90, 0, 10, 30, 10, 20);
+        focusTrace.ObserveSwitch(120, 0, 10, 20, 10, 30);
+        focusTrace.ObserveReady(130, 1, 10, 20);
+        focusTrace.ObserveSwitch(150, 1, 10, 40, 10, 20);
+        Require(focusTrace.IsComplete && focusTrace.Switches.Count == 3 &&
+            focusTrace.ReadyEvents.Count == 1);
+        Require(focusTrace.Switches[0] == new FocusSwitchRecord(90, 0, 0, 20));
+        Require(focusTrace.Switches[1] == new FocusSwitchRecord(120, 0, 20, 0));
+        Require(focusTrace.Switches[2] == new FocusSwitchRecord(150, 1, 0, 20));
+        Require(focusTrace.ReadyEvents[0] == new ReadyEventRecord(130, 1, 20));
+
+        var focusIdentity = new FocusTraceAudit(1, 10, 20, 100, 200);
+        focusIdentity.ObserveSwitch(110, 0, 11, 20, 10, 30);
+        focusIdentity.ObserveReady(120, 0, 11, 20);
+        Require(focusIdentity.IdentityMismatches == 2 && !focusIdentity.IsComplete);
+
+        var focusBounded = new FocusTraceAudit(1, 10, 20, 100, 200, 1);
+        focusBounded.ObserveSwitch(110, 0, 10, 30, 10, 20);
+        focusBounded.ObserveSwitch(120, 0, 10, 20, 10, 30);
+        Require(focusBounded.Switches.Count == 1 && focusBounded.Dropped == 1 &&
+            !focusBounded.IsComplete);
+
+        Console.WriteLine("thirteen synthetic structural, lifecycle, focus and DPC/ISR checks PASS");
+    }
+
+    private static byte[] Payload(long startQpc, int length)
+    {
+        var payload = new byte[length];
+        BinaryPrimitives.WriteInt64LittleEndian(payload, startQpc);
+        return payload;
     }
 
     private static void Require(bool condition)
