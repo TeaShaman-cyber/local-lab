@@ -15,13 +15,15 @@ static int Run(string[] args)
 
     int? focusPid = null, focusTid = null;
     long? anchorFrequency = null, anchorBefore = null, anchorAfter = null;
+    int parsedPid = 0, parsedTid = 0;
+    long parsedFrequency = 0, parsedBefore = 0, parsedAfter = 0;
     bool hasFocus = args.Length == 10 &&
         args[3] == "--focus" && args[6] == "--anchor" &&
-        int.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out var parsedPid) &&
-        int.TryParse(args[5], NumberStyles.None, CultureInfo.InvariantCulture, out var parsedTid) &&
-        long.TryParse(args[7], NumberStyles.None, CultureInfo.InvariantCulture, out var parsedFrequency) &&
-        long.TryParse(args[8], NumberStyles.None, CultureInfo.InvariantCulture, out var parsedBefore) &&
-        long.TryParse(args[9], NumberStyles.None, CultureInfo.InvariantCulture, out var parsedAfter) &&
+        int.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out parsedPid) &&
+        int.TryParse(args[5], NumberStyles.None, CultureInfo.InvariantCulture, out parsedTid) &&
+        long.TryParse(args[7], NumberStyles.None, CultureInfo.InvariantCulture, out parsedFrequency) &&
+        long.TryParse(args[8], NumberStyles.None, CultureInfo.InvariantCulture, out parsedBefore) &&
+        long.TryParse(args[9], NumberStyles.None, CultureInfo.InvariantCulture, out parsedAfter) &&
         parsedPid > 0 && parsedTid > 0 && parsedFrequency > 0 &&
         parsedBefore >= 0 && parsedAfter >= parsedBefore;
 
