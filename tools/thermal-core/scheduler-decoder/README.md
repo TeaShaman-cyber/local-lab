@@ -43,7 +43,7 @@ clock, loss counters, per-CPU chain and QPC ordering checks are necessary,
 not sufficient. The optional focus mode checks matching process/thread start
 and stop events and brackets the supplied QPC anchor; compare the reported ETL
 boot time to the host boot time independently before setting same-boot provenance.
-Window extraction is still only evidence collection. The accepted Python oracle
+Window extraction requires the entire requested window to be bracketed by CSwitch events on every CPU and by the verified process/thread lifetime. It is still only evidence collection. The accepted Python oracle
 checks call-span uncertainty, scheduler wait, and DPC/ISR overlap; its
 `scheduled_unattributed` remainder is not proof of instruction execution.
 No extrapolation to the earlier 371 us call.

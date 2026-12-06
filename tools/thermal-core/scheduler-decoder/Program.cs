@@ -200,9 +200,12 @@ static int Run(string[] args)
             focus.ProcessBracketed && focus.ThreadBracketed &&
             focus.AnchorBracketed(anchorBefore!.Value, anchorAfter!.Value);
         bool correlationCandidate = candidate && anchorMatches && lifetimeBracketed;
-        bool spanEvidenceCandidate = correlationCandidate && hasWindow &&
-            windowStart < anchorBefore!.Value && anchorAfter!.Value < windowEnd &&
-            focusTrace?.IsComplete == true && kernelAudit?.IsComplete == true;
+        bool windowCovered = hasWindow && audit.CoversWindow(windowStart, windowEnd);
+        bool windowLifetimeBracketed = hasWindow &&
+            focus?.AnchorBracketed(windowStart, windowEnd) == true;
+        bool spanEvidenceCandidate = correlationCandidate && windowCovered &&
+            windowLifetimeBracketed && focusTrace?.IsComplete == true &&
+            kernelAudit?.IsComplete == true;
 
         Console.WriteLine(JsonSerializer.Serialize(new
         {
@@ -250,8 +253,8 @@ static int Run(string[] args)
             correlation_candidate = correlationCandidate,
             window_before_ticks = windowBefore,
             window_after_ticks = windowAfter,
-            window_start_qpc = hasWindow ? windowStart : null,
-            window_end_qpc = hasWindow ? windowEnd : null,
+            window_start_qpc = hasWindow ? (long?)windowStart : null,
+            window_end_qpc = hasWindow ? (long?)windowEnd : null,
             focus_trace_invalid = focusTrace?.Invalid,
             focus_trace_identity_mismatches = focusTrace?.IdentityMismatches,
             focus_trace_dropped = focusTrace?.Dropped,
@@ -275,6 +278,8 @@ static int Run(string[] args)
             {
                 kind = e.Kind, cpu = e.Cpu, start_qpc = e.StartQpc, end_qpc = e.EndQpc
             }),
+            window_cpu_coverage_verified = windowCovered,
+            window_lifetime_bracketed = windowLifetimeBracketed,
             span_evidence_candidate = spanEvidenceCandidate,
             same_boot_verified = false,
             interval_qualified = false

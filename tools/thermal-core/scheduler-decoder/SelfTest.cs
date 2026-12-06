@@ -11,6 +11,10 @@ internal static class SelfTest
         ok.Observe(110, 1, 3, 7, 5, 24);
         Require(ok.Count == 4 && ok.Version5 == 4 && ok.CpuCoverage == 2);
         Require(ok.MinQpc == 100 && ok.MaxQpc == 110 && ok.IsConsistent);
+        Require(ok.CoversWindow(101, 110));
+        Require(!ok.CoversWindow(100, 110));
+        Require(!ok.CoversWindow(101, 111));
+        Require(!ok.CoversWindow(110, 101));
 
         var broken = new SwitchAudit(1);
         broken.Observe(100, 0, 1, 7, 5, 24);
@@ -44,6 +48,8 @@ internal static class SelfTest
         focus.ObserveProcess("ProcessStop", 10, 110);
         Require(focus.ProcessBracketed && focus.ThreadBracketed);
         Require(focus.AnchorBracketed(100, 102));
+        Require(!focus.AnchorBracketed(94, 102));
+        Require(!focus.AnchorBracketed(100, 106));
         Require(focus.ProcessEvents.Count == 2 && focus.ThreadEvents.Count == 2);
 
         var incomplete = new FocusLifecycle(10, 20);
