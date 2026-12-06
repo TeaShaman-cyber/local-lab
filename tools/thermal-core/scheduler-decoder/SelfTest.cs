@@ -60,9 +60,9 @@ internal static class SelfTest
         Require(!incomplete.AnchorBracketed(100, 102));
 
         var kernel = new KernelIntervalAudit(2, 8, 10_000_000, 100, 300);
-        kernel.Observe("DPC", 200, 0, 2, 8, Payload(150, 16));
-        kernel.Observe("ISR", 250, 1, 2, 8, Payload(240, 20));
-        kernel.Observe("TimerDPC", 350, 1, 2, 8, Payload(310, 16));
+        kernel.Observe("DPC", 200, 0, 2, 8, Payload(150, 16), 68);
+        kernel.Observe("ISR", 250, 1, 2, 8, Payload(240, 20), 67);
+        kernel.Observe("TimerDPC", 350, 1, 2, 8, Payload(310, 16), 69);
         Require(kernel.IsComplete && kernel.Invalid == 0 && kernel.Dropped == 0);
         Require(kernel.DpcCount == 1 && kernel.IsrCount == 1 && kernel.TimerDpcCount == 1);
         Require(kernel.Intervals.Count == 2);
@@ -70,16 +70,27 @@ internal static class SelfTest
         Require(kernel.Intervals[1] == new KernelInterval("ISR", 1, 240, 250));
 
         var badKernel = new KernelIntervalAudit(1, 8, 10_000_000, 100, 300);
-        badKernel.Observe("DPC", 99, 0, 2, 8, Payload(100, 16));
-        badKernel.Observe("ISR", 200, 0, 2, 8, Payload(150, 19));
-        badKernel.Observe("DPC", 200, 1, 2, 8, Payload(150, 16));
-        badKernel.Observe("DPC", 200, 0, 1, 8, Payload(150, 16));
+        badKernel.Observe("DPC", 99, 0, 2, 8, Payload(100, 16), 68);
+        badKernel.Observe("ISR", 200, 0, 2, 8, Payload(150, 19), 67);
+        badKernel.Observe("DPC", 200, 1, 2, 8, Payload(150, 16), 68);
+        badKernel.Observe("DPC", 200, 0, 1, 8, Payload(150, 16), 68);
         Require(badKernel.Invalid == 4 && !badKernel.IsComplete);
 
         var bounded = new KernelIntervalAudit(1, 8, 10_000_000, 100, 300, 1);
-        bounded.Observe("DPC", 200, 0, 2, 8, Payload(150, 16));
-        bounded.Observe("ISR", 250, 0, 2, 8, Payload(240, 20));
+        bounded.Observe("DPC", 200, 0, 2, 8, Payload(150, 16), 68);
+        bounded.Observe("ISR", 250, 0, 2, 8, Payload(240, 20), 67);
         Require(bounded.Intervals.Count == 1 && bounded.Dropped == 1 && !bounded.IsComplete);
+
+        var isrLayouts = new KernelIntervalAudit(1, 8, 10_000_000, 100, 300);
+        isrLayouts.Observe("ISR", 200, 0, 2, 8, Payload(150, 24), 50);
+        isrLayouts.Observe("ISR", 200, 0, 2, 8, Payload(150, 20), 67);
+        Require(isrLayouts.IsComplete && isrLayouts.Intervals.Count == 2);
+        isrLayouts.Observe("ISR", 200, 0, 2, 8, Payload(150, 20), 50);
+        isrLayouts.Observe("ISR", 200, 0, 2, 8, Payload(150, 24), 67);
+        isrLayouts.Observe("ISR", 200, 0, 2, 8, Payload(150, 24), 99);
+        isrLayouts.Observe("ISR", 200, 0, 3, 8, Payload(150, 24), 50);
+        Require(!isrLayouts.IsComplete && isrLayouts.Invalid == 4);
+        Require(isrLayouts.RejectedLayouts.Values.Sum() == 4);
 
         var focusTrace = new FocusTraceAudit(2, 10, 20, 100, 200);
         focusTrace.ObserveSwitch(90, 0, 10, 30, 10, 20);
@@ -104,7 +115,7 @@ internal static class SelfTest
         Require(focusBounded.Switches.Count == 1 && focusBounded.Dropped == 1 &&
             !focusBounded.IsComplete);
 
-        Console.WriteLine("thirteen synthetic structural, lifecycle, focus and DPC/ISR checks PASS");
+        Console.WriteLine("fourteen synthetic structural, lifecycle, focus and DPC/ISR checks PASS");
     }
 
     private static byte[] Payload(long startQpc, int length)

@@ -11,7 +11,7 @@ From this directory use SDK 10.0.404, restore with the committed
 app. CI preserves the dependency lock, source SHA and per-file hashes alongside
 the artifact. NuGet package versions and content hashes are therefore pinned.
 
-Run `e490-scheduler-decode.exe --self-test` for thirteen synthetic structural,
+Run `e490-scheduler-decode.exe --self-test` for fourteen synthetic structural,
 lifecycle, focus-identity and DPC/ISR checks. Then
 `e490-scheduler-decode.exe --inspect <local.etl> <expected-sha256>`.
 For a known clock anchor and exact process/thread identity, append
@@ -63,3 +63,20 @@ No extrapolation to the earlier 371 us call.
   The previously saved raw trace remains local.
 
 No package install or PowerShell policy change on E490 is required.
+
+## ISR layout discovery (E490, 2026-12-06)
+
+The hash-pinned clock-bridge ETL (SHA256
+467cce4167f6cf7738fa06884614e8e4498ea5201d19236f1d48516c1448847e)
+contains 799 opcode-50 ISR v2 x64 events of 24 bytes, 182 opcode-67 ISR
+v2 x64 events of 20 bytes, 2183 opcode-68 DPC events and 27 opcode-69
+TimerDPC events of 16 bytes. An independent aggregate probe using the
+previously verified TraceEvent 4.0.2 binaries reproduced these counts.
+The previous decoder rejected exactly 799 events (exit 4). The official
+[ISR documentation](https://learn.microsoft.com/en-us/windows/desktop/ETW/isr)
+describes opcode 67; the [pinned TraceEvent parser](https://github.com/microsoft/perfview/blob/v4.0.2/src/TraceEvent/Parsers/KernelTraceEventParser.cs)
+registers both 67 and 50 and uses InitialTimeQPC at offset zero. Opcode 50
+is accepted only for the observed v2 x64 24-byte layout. The extra field
+is not interpreted. Other opcode/version/size combinations are rejected
+under the applicable checks; aggregate rejection categories are bounded
+and contain no raw payload, IDs, or routine addresses.
