@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from dataclasses import asdict
@@ -70,6 +71,8 @@ def parse_receipt(text: str) -> dict[str, Any]:
 
     for line in text.splitlines():
         event_match = _EVENT.fullmatch(line)
+        if line.startswith("event ") and not event_match:
+            raise ReceiptError("malformed event record")
         if event_match:
             phase, at_ns, byte = event_match.groups()
             value = int(byte)
@@ -79,6 +82,8 @@ def parse_receipt(text: str) -> dict[str, Any]:
             continue
 
         call_match = _CALL.fullmatch(line)
+        if line.startswith("call ") and not call_match:
+            raise ReceiptError("malformed call record")
         if call_match:
             operation, start_ns, end_ns, outcome = call_match.groups()
             start = int(start_ns)
@@ -96,6 +101,8 @@ def parse_receipt(text: str) -> dict[str, Any]:
             continue
 
         anchor_match = _ANCHOR.fullmatch(line)
+        if line.startswith("clock=") and not anchor_match:
+            raise ReceiptError("malformed QPC anchor record")
         if anchor_match:
             if anchor is not None:
                 raise ReceiptError("multiple QPC anchors in receipt")
@@ -109,9 +116,11 @@ def parse_receipt(text: str) -> dict[str, Any]:
             }
             continue
 
-        if "=" in line:
+        if line:
+            if "=" not in line:
+                raise ReceiptError("unrecognized receipt record")
             key, value = line.split("=", 1)
-            if key in {
+            if key not in {
                 "schema",
                 "offset",
                 "started_ns",
@@ -122,9 +131,10 @@ def parse_receipt(text: str) -> dict[str, Any]:
                 "lease_hold_ns",
                 "lease_release_ok",
             }:
-                if key in fields:
-                    raise ReceiptError(f"duplicate receipt field: {key}")
-                fields[key] = value
+                raise ReceiptError(f"unknown receipt field or malformed record: {key}")
+            if key in fields:
+                raise ReceiptError(f"duplicate receipt field: {key}")
+            fields[key] = value
 
     required = {
         "schema",
@@ -499,6 +509,35 @@ def correlate_observer(
     }
 
 
+def _safe_cli_path(
+    path: Path,
+    base_dir: Path,
+    *,
+    must_exist: bool,
+    label: str,
+) -> Path:
+    """Resolve a CLI path and keep file access inside the invocation directory."""
+    try:
+        base = os.path.realpath(os.fspath(base_dir))
+        candidate = os.path.realpath(os.fspath(path))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ReceiptError(f"{label} path cannot be resolved safely") from exc
+
+    normalized_base = os.path.normcase(base)
+    normalized_candidate = os.path.normcase(candidate)
+    base_prefix = normalized_base if normalized_base.endswith(os.sep) else normalized_base + os.sep
+    if normalized_candidate == normalized_base or not normalized_candidate.startswith(base_prefix):
+        raise ReceiptError(f"{label} path must stay inside the invocation directory")
+
+    resolved = Path(candidate)
+    if must_exist:
+        if not resolved.is_file():
+            raise ReceiptError(f"{label} path must name an existing regular file")
+    elif not resolved.parent.is_dir():
+        raise ReceiptError(f"{label} output parent directory must already exist")
+    return resolved
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Correlate one E490 Rust observer receipt with a decoder audit.")
     parser.add_argument("--receipt", required=True, type=Path)
@@ -508,20 +547,45 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        invocation_dir = Path(os.path.realpath(os.getcwd()))
+        receipt_path = _safe_cli_path(
+            args.receipt,
+            invocation_dir,
+            must_exist=True,
+            label="receipt",
+        )
+        audit_path = _safe_cli_path(
+            args.audit,
+            invocation_dir,
+            must_exist=True,
+            label="audit",
+        )
+        output_path = (
+            _safe_cli_path(
+                args.output,
+                invocation_dir,
+                must_exist=False,
+                label="output",
+            )
+            if args.output
+            else None
+        )
+        if output_path in {receipt_path, audit_path}:
+            raise ReceiptError("output path must not overwrite an input file")
+
         result = correlate_observer(
-            args.receipt.read_text(encoding="utf-8"),
-            json.loads(args.audit.read_text(encoding="utf-8")),
+            receipt_path.read_text(encoding="utf-8"),
+            json.loads(audit_path.read_text(encoding="utf-8")),
             expected_boot_time=args.expected_boot_time,
         )
+        rendered = json.dumps(result, indent=2, sort_keys=True) + "\n"
+        if output_path:
+            output_path.write_text(rendered, encoding="utf-8")
+        else:
+            sys.stdout.write(rendered)
     except (OSError, json.JSONDecodeError, ReceiptError) as exc:
         print(f"observer correlation failed: {exc}", file=sys.stderr)
         return 2
-
-    rendered = json.dumps(result, indent=2, sort_keys=True) + "\n"
-    if args.output:
-        args.output.write_text(rendered, encoding="utf-8")
-    else:
-        sys.stdout.write(rendered)
     return 0 if result["analysis_candidate"] else 4
 
 

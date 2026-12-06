@@ -1,9 +1,10 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from correlate_observer import ReceiptError, correlate_observer, main
+from correlate_observer import ReceiptError, correlate_observer, main, parse_receipt
 
 RECEIPT = """schema=theseus.ec-observation.v1
 offset=FanMode
@@ -146,6 +147,27 @@ class ObserverReceiptCorrelationTests(unittest.TestCase):
         self.assertFalse(result["analysis_candidate"])
         self.assertFalse(result["evidence"]["decoder_span_evidence_candidate"])
 
+    def test_rejects_unrecognized_nonempty_receipt_record(self):
+        damaged = RECEIPT.replace(
+            "clock=qpc ",
+            "unexpected diagnostic line\nclock=qpc ",
+        )
+
+        with self.assertRaises(ReceiptError):
+            parse_receipt(damaged)
+
+    def test_rejects_malformed_event_record_instead_of_silently_dropping_it(self):
+        damaged = RECEIPT.replace("event phase=Pre at_ns=10 byte=8", "event phase=Pre at_ns=10 byte=999")
+
+        with self.assertRaises(ReceiptError):
+            parse_receipt(damaged)
+
+    def test_rejects_malformed_call_record_instead_of_silently_dropping_it(self):
+        damaged = RECEIPT.replace("end_ns=20000", "end_ns=2000x")
+
+        with self.assertRaises(ReceiptError):
+            parse_receipt(damaged)
+
     def test_rejects_malformed_or_missing_receipt_anchor(self):
         with self.assertRaises(ReceiptError):
             correlate_observer(RECEIPT.replace("clock=qpc ", "clock=wall "), audit_fixture())
@@ -232,6 +254,112 @@ class ObserverReceiptCorrelationTests(unittest.TestCase):
                 expected_boot_time=audit_fixture()["boot_time_local"],
             )
 
+    def test_cli_rejects_receipt_path_outside_invocation_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            outside_receipt = root / "outside-receipt.txt"
+            outside_receipt.write_text(RECEIPT, encoding="utf-8")
+            (workspace / "audit.json").write_text(
+                json.dumps(audit_fixture()),
+                encoding="utf-8",
+            )
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(workspace)
+                code = main(["--receipt", "../outside-receipt.txt", "--audit", "audit.json"])
+            finally:
+                os.chdir(previous_cwd)
+
+            self.assertEqual(code, 2)
+
+    def test_cli_rejects_output_path_outside_invocation_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            (workspace / "receipt.txt").write_text(RECEIPT, encoding="utf-8")
+            (workspace / "audit.json").write_text(
+                json.dumps(audit_fixture()),
+                encoding="utf-8",
+            )
+            outside_output = root / "outside-result.json"
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(workspace)
+                code = main(
+                    [
+                        "--receipt",
+                        "receipt.txt",
+                        "--audit",
+                        "audit.json",
+                        "--expected-boot-time",
+                        audit_fixture()["boot_time_local"],
+                        "--output",
+                        "../outside-result.json",
+                    ]
+                )
+            finally:
+                os.chdir(previous_cwd)
+
+            self.assertEqual(code, 2)
+            self.assertFalse(outside_output.exists())
+
+    def test_cli_rejects_receipt_symlink_resolving_outside_invocation_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            outside_receipt = root / "outside-receipt.txt"
+            outside_receipt.write_text(RECEIPT, encoding="utf-8")
+            link = workspace / "receipt-link.txt"
+            try:
+                link.symlink_to(outside_receipt)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlink creation unavailable: {exc}")
+            (workspace / "audit.json").write_text(
+                json.dumps(audit_fixture()),
+                encoding="utf-8",
+            )
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(workspace)
+                code = main(["--receipt", "receipt-link.txt", "--audit", "audit.json"])
+            finally:
+                os.chdir(previous_cwd)
+
+            self.assertEqual(code, 2)
+
+    def test_cli_rejects_output_that_would_overwrite_an_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "receipt.txt").write_text(RECEIPT, encoding="utf-8")
+            (root / "audit.json").write_text(
+                json.dumps(audit_fixture()),
+                encoding="utf-8",
+            )
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                code = main(
+                    [
+                        "--receipt",
+                        "receipt.txt",
+                        "--audit",
+                        "audit.json",
+                        "--expected-boot-time",
+                        audit_fixture()["boot_time_local"],
+                        "--output",
+                        "receipt.txt",
+                    ]
+                )
+            finally:
+                os.chdir(previous_cwd)
+
+            self.assertEqual(code, 2)
+            self.assertEqual((root / "receipt.txt").read_text(encoding="utf-8"), RECEIPT)
+
     def test_cli_writes_reproducible_json_and_returns_candidate_status(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -240,19 +368,23 @@ class ObserverReceiptCorrelationTests(unittest.TestCase):
             output_path = root / "correlation.json"
             receipt_path.write_text(RECEIPT, encoding="utf-8")
             audit_path.write_text(json.dumps(audit_fixture()), encoding="utf-8")
-
-            code = main(
-                [
-                    "--receipt",
-                    str(receipt_path),
-                    "--audit",
-                    str(audit_path),
-                    "--expected-boot-time",
-                    audit_fixture()["boot_time_local"],
-                    "--output",
-                    str(output_path),
-                ]
-            )
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                code = main(
+                    [
+                        "--receipt",
+                        "observer.txt",
+                        "--audit",
+                        "audit.json",
+                        "--expected-boot-time",
+                        audit_fixture()["boot_time_local"],
+                        "--output",
+                        "correlation.json",
+                    ]
+                )
+            finally:
+                os.chdir(previous_cwd)
 
             self.assertEqual(code, 0)
             result = json.loads(output_path.read_text(encoding="utf-8"))

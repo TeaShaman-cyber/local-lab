@@ -81,6 +81,11 @@ analysis_candidate means only that the per-call scheduler correlation inputs
 passed; it does not upgrade decoder interval_qualified or physical measurement
 qualification.
 
+CLI file arguments are untrusted: their canonical paths are resolved and
+restricted to the invocation working directory. Symlinks escaping that
+directory are rejected, and output cannot overwrite either input. Run the
+command from a workspace containing the receipt and audit files.
+
 Exit codes: 0 candidate correlation, 4 partial/unqualified evidence,
 2 malformed or mismatched inputs. The command is offline and read-only.
 
@@ -100,8 +105,8 @@ From tools/thermal-core, run:
     ruff check scheduler-oracle
     ruff format --check scheduler-oracle
 
-The current suite has 48 standard-library tests (32 scheduler-oracle tests and
-16 observer-receipt correlation tests). CI pins Ruff 0.17.3 for the
+The current suite has 55 standard-library tests (32 scheduler-oracle tests and
+23 observer-receipt correlation tests). CI pins Ruff 0.17.3 for the
 scheduler oracle. The Windows decoder has separate synthetic tests for
 payload layout, process/thread identity, bounded event collection and
 truncation. Real ETL qualification and project CI acceptance remain separate.
