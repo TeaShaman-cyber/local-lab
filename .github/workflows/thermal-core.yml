@@ -124,20 +124,23 @@ jobs:
           test -s "$RUNNER_TEMP/mutation/mutants.out/outcomes.json"
           python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); assert a["total_mutants"]>0 and a["timeout"]==0; print({k:v for k,v in a.items() if k!="outcomes"})' "$RUNNER_TEMP/mutation/mutants.out/outcomes.json"
       - name: Fetch portable adapter dependencies
+        if: matrix.shard == 0
         run: cargo +1.75.0 fetch --locked --manifest-path windows-adapter/Cargo.toml
       - name: Portable adapter mutation suite
+        if: matrix.shard == 0
         env:
           RUSTUP_TOOLCHAIN: 1.75.0
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/adapter-mutation"
+          git rev-parse HEAD > "$RUNNER_TEMP/adapter-mutation/source-sha.txt"
           cd windows-adapter
           rc=0
           cargo mutants --file 'src/lib.rs' --file 'src/wire.rs' --jobs 2 --timeout 20 --build-timeout 40 -C=--offline -C=--locked --output "$RUNNER_TEMP/adapter-mutation" --no-times || rc=$?
           test "$rc" -eq 0 || test "$rc" -eq 2
           python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); assert a["total_mutants"]>0 and a["missed"]==0 and a["timeout"]==0; print({k:v for k,v in a.items() if k!="outcomes"})' "$RUNNER_TEMP/adapter-mutation/mutants.out/outcomes.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
+        if: always() && matrix.shard == 0
         with:
           name: rust-adapter-mutation
           path: ${{ runner.temp }}/adapter-mutation
