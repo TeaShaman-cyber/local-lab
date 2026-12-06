@@ -173,3 +173,57 @@ jobs:
           path: ${{ runner.temp }}/mutation
           if-no-files-found: error
           retention-days: 14
+
+  scheduler-decoder:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: tools/thermal-core/scheduler-decoder
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_SHA) { throw "Source mismatch" }
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: "10.0.404"
+      - name: Restore and publish isolated decoder
+        run: |
+          if ((dotnet --version) -ne "10.0.404") { throw "SDK mismatch" }
+          dotnet restore --runtime win-x64 --use-lock-file
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish --no-restore -c Release -o "$env:RUNNER_TEMP/scheduler-decoder"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Offline synthetic and CLI tests
+        run: |
+          $exe = "$env:RUNNER_TEMP/scheduler-decoder/e490-scheduler-decode.exe"
+          & $exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe --inspect absent.etl invalid
+          if ($LASTEXITCODE -ne 2) { throw "Invalid argument accepted" }
+          & $exe --inspect absent.etl ("0" * 64)
+          if ($LASTEXITCODE -ne 2) { throw "Missing file accepted" }
+          exit 0
+      - name: Preserve resolved dependencies and artifact identity
+        run: |
+          $out = "$env:RUNNER_TEMP/scheduler-decoder"
+          Copy-Item packages.lock.json "$out/packages.lock.json"
+          git rev-parse HEAD | Set-Content -Encoding ascii "$out/source-sha.txt"
+          Get-ChildItem $out -Recurse -File | ForEach-Object {
+            $relative = [IO.Path]::GetRelativePath($out, $_.FullName)
+            "$( (Get-FileHash $_.FullName).Hash.ToLowerInvariant() )  $relative"
+          } | Set-Content -Encoding ascii "$env:RUNNER_TEMP/scheduler-decoder-manifest.txt"
+          Copy-Item "$env:RUNNER_TEMP/scheduler-decoder-manifest.txt" "$out/manifest.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: e490-scheduler-decoder-windows-x64
+          path: ${{ runner.temp }}/scheduler-decoder
+          if-no-files-found: error
+          retention-days: 7
